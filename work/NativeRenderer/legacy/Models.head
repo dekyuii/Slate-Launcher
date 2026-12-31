@@ -1,0 +1,27 @@
+package lab;
+import java.io.*;
+import java.util.*;
+import java.lang.reflect.*;
+import java.nio.charset.StandardCharsets;
+import static org.lwjgl.opengl.GL33.*;
+
+final class Models{
+ static Class<?> c(String n)throws Exception{return Class.forName(n);}
+ static Object call(Object v,String f)throws Exception{return v.getClass().getMethod(f).invoke(v);}
+ static Object field(String n,String f)throws Exception{return c(n).getField(f).get(null);}
+ static void boot()throws Exception{
+  com.mojang.blaze3d.systems.RenderSystem.initRenderThread();
+  c("ab").getMethod("a").invoke(null);c("akt").getMethod("a").invoke(null);
+ }
+ final Class<?> image=c("faj"),sprite=c("gqf"),loc=c("akr");
+ final Constructor<?> sc=c("gql").getDeclaredConstructor(loc,sprite,int.class,int.class,int.class,int.class);
+ final Method upload=sprite.getMethod("a",int.class,int.class),increase=sprite.getMethod("a",int.class);
+ final Object empty=field("aug","a");
+ int side=2048,atlasId=glGenTextures();
+ Models()throws Exception{
+  sc.setAccessible(true);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,atlasId);
+  for(int level=0;level<=4;level++)glTexImage2D(GL_TEXTURE_2D,level,GL_RGBA8,side>>level,side>>level,0,GL_BGRA,GL_UNSIGNED_BYTE,0L);
+  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST_MIPMAP_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAX_LEVEL,4);
+ }
