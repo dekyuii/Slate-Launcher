@@ -1,4 +1,4 @@
-# Slate Client 0.6.1 · Fabric for Minecraft Java 1.21.6
+# Slate Client 0.6.2 · Fabric for Minecraft Java 1.21.6
 
 Launch Slate with Fabric 1.21.6 and enable Slate Client in Game settings. Restart Minecraft after updating. Press **Right Shift** in a world.
 

@@ -10,8 +10,8 @@ import static slate.client.Client.*;
 import static slate.client.Ui.*;
 
 final class Sidebar {
- static final int TOP=67,FOOT=76,ROW=MenuRows.HEIGHT,STEP=MenuRows.STEP,GROUP=34;
- static final int END=TOP+2*GROUP+12*STEP+12;
+ static final int EDGE_INSET=8,LEFT=EDGE_INSET+MenuRows.INSET,TOP=56,FOOT=LEFT+50,ROW=MenuRows.HEIGHT,STEP=ROW,GROUP=28;
+ static final int END=TOP+2*GROUP+12*STEP+MenuRows.INSET;
  final Menu menu;
  final Ui ui;
  final String username=mc().method_1548().method_1676();
@@ -22,7 +22,7 @@ final class Sidebar {
  int selected=-1,lastHeight;
  Sidebar(Menu menu){this.menu=menu;ui=menu.ui;}
  static boolean popup(String kind){return kind.equals("account")||kind.equals("profile");}
- int bottom(){return menu.side.height-FOOT-9;}
+ int bottom(){return menu.side.height-FOOT-MenuRows.INSET;}
  int limit(){return Math.max(0,END-bottom());}
  int row(int n){return TOP+GROUP+n*STEP+(n>=9?GROUP:0);}
  void wheel(double amount){
@@ -31,10 +31,11 @@ final class Sidebar {
  }
  void reset(){position=target=0;selected=-1;ui.motion.reset("sidebarScroll",0);}
  void render(){
-  int h=menu.side.height,w=menu.side.width,inner=w-36;
-  menu.panel(8,8,w-16,h-16,BASE);
-  ui.logo(22,21);ui.label("Slate",65,37,22,FG,true);
-  ui.hit(18,16,inner,43,"",()->menu.startMove(menu.side,16),menu::restore,null);
+  int h=menu.side.height,w=menu.side.width,inner=w-2*LEFT;
+  MenuRows.surface(ui,EDGE_INSET,EDGE_INSET,w-2*EDGE_INSET,h-2*EDGE_INSET);
+  ui.icon("MARK",LEFT+MenuRows.ICON_X,33,23,FG);
+  ui.label("Slate",LEFT+MenuRows.TEXT_X,33,17,FG,true);
+  ui.hit(LEFT,14,inner,40,"",()->menu.startMove(menu.side,16),menu::restore,null);
   int active=menu.page==0||menu.page==4?menu.category:menu.page+8;
   if(active!=selected||lastHeight!=h){
    selected=active;lastHeight=h;
@@ -47,33 +48,33 @@ final class Sidebar {
   target=Math.clamp(target,0,limit());
   position=Math.clamp(ui.tween("sidebarScroll",target,Design.NAV),0,limit());
   var g=ui.g;var old=g.getClip();
-  g.clipRect(18,TOP,inner,bottom()-TOP);
-  MenuRows.heading(ui,"Modules",18,TOP+15-position);
-  MenuRows.heading(ui,"Workspace",18,row(9)-17-position);
+  g.clipRect(LEFT,TOP,inner,bottom()-TOP);
+  MenuRows.heading(ui,"Modules",LEFT,TOP+13-position);
+  MenuRows.heading(ui,"Workspace",LEFT,row(9)-14-position);
   double highlight=ui.tween("nav",row(active),Design.NAV)-position;
-  MenuRows.selected(ui,18,highlight+ROW*.5,inner);
+  MenuRows.selected(ui,LEFT,highlight+ROW*.5,inner);
   for(int i=0;i<12;i++){
    int tab=i;double y=row(i)-position;
    String title=i<9?Menu.categories[i]:Menu.nav[i-8];
-   boolean over=ui.hit(18,y,inner,ROW,"",()->{
+   boolean over=ui.hit(LEFT,y,inner,ROW,"",()->{
     if(tab<9){menu.category=tab;menu.query="";menu.navigate(0);}
     else menu.navigate(tab-8);
    },null,null);
    double v=ui.animate("hovernav"+i,over);
    double center=y+ROW*.5;
-   int ink=MenuRows.paint(ui,null,title,18,center,inner,active==i,true,v);
-   glyph(i,18+MenuRows.ICON_X,center,ink);
+   int ink=MenuRows.paint(ui,null,title,LEFT,center,inner,active==i,true,v);
+   glyph(i,LEFT+MenuRows.ICON_X,center,ink);
   }
   if(position>0)fade(TOP,inner,true,position);
   if(position<limit())fade(bottom()-14,inner,false,limit()-position);
   g.setClip(old);
   int y=h-FOOT;
-  boolean over=ui.hit(18,y,inner,56,"",()->menu.openPopup("account",0),()->menu.openPopup("account",0),null);
+  boolean over=ui.hit(LEFT,y,inner,50,"",()->menu.openPopup("account",0),()->menu.openPopup("account",0),null);
   double hover=ui.animate("accountHover",over||popup(menu.popup));
-  ui.rect(18,y,inner,56,R,blend(blend(RAISED,ACTIVE,hover),accent,.14*ui.press("accountHover",over)));
-  fit(username,69,y+20,w-114,14,FG,true);
-  fit(runtime,69,y+36,w-114,12,SUB,false);
-  ui.icon(popup(menu.popup)?"up":"down",w-35,y+28,15,SUB);
+  ui.rect(LEFT,y,inner,50,R,blend(blend(Design.color("Menu"),ACTIVE,hover),accent,.14*ui.press("accountHover",over)));
+  fit(username,LEFT+44,y+17,inner-76,BODY,FG,true);
+  fit(runtime,LEFT+44,y+33,inner-76,12,SUB,false);
+  ui.icon(popup(menu.popup)?"up":"down",w-LEFT-MenuRows.ICON_X,y+25,14,SUB);
   menu.handle(w,h,ui.mx>w-28&&ui.my>h-28,"sideGrip");
  }
  void fit(String text,int x,int y,int width,int size,int color,boolean bold){
@@ -84,10 +85,10 @@ final class Sidebar {
   g.setTransform(old);
  }
  void fade(int y,int width,boolean top,double distance){
-  Color full=new Color((BASE&0xffffff)|((int)(255*Math.min(1,distance/12))<<24),true);
-  Color clear=new Color(BASE,true);
+  Color full=new Color((Design.color("Menu")&0xffffff)|((int)(255*Math.min(1,distance/12))<<24),true);
+  Color clear=new Color(Design.color("Menu"),true);
   ui.g.setPaint(new GradientPaint(0,y,top?full:clear,0,y+14,top?clear:full));
-  ui.g.fillRect(18,y,width,14);
+  ui.g.fillRect(LEFT,y,width,14);
  }
  void draw(class_332 ctx,double opacity){
   menu.rail.draw(ctx,menu.sx,menu.sy);
@@ -96,8 +97,8 @@ final class Sidebar {
   var mat=ctx.method_51448();mat.pushMatrix();
   try{
    mat.scale(ctx.method_51421()/(float)Surface.width(),ctx.method_51443()/(float)Surface.height());
-   int x=menu.sx+(int)Math.round(28*menu.scale),y=menu.sy+(int)Math.round((menu.side.height-FOOT+12)*menu.scale);
-   class_7532.method_44443(ctx,player.method_52814(),x,y,(int)Math.round(31*menu.scale),((int)Math.round(opacity*255)<<24)|0xffffff);
+   int x=menu.sx+(int)Math.round((LEFT+6)*menu.scale),y=menu.sy+(int)Math.round((menu.side.height-FOOT+11)*menu.scale);
+   class_7532.method_44443(ctx,player.method_52814(),x,y,(int)Math.round(28*menu.scale),((int)Math.round(opacity*255)<<24)|0xffffff);
   }finally{mat.popMatrix();}
  }
  void glyph(int id,double x,double y,int color){

@@ -390,8 +390,8 @@ public final class Menu extends class_437 {
   boolean profileMenu=Sidebar.popup(visiblePopup),account=visiblePopup.equals("account");
   String[] options=choices(visiblePopup);
   int row=MenuRows.HEIGHT;
-  int left=profileMenu?18:menuX,height=options.length*row+12,top=profileMenu?side.height-Sidebar.FOOT-height-5:Math.clamp(menuY,8,Math.max(8,H-height-8));
-  int width=profileMenu?side.width-36:Design.n("MenuWidth");
+  int left=profileMenu?Sidebar.LEFT:menuX,height=options.length*row+12,top=profileMenu?side.height-Sidebar.FOOT-height-5:Math.clamp(menuY,8,Math.max(8,H-height-8));
+  int width=profileMenu?side.width-2*Sidebar.LEFT:Design.n("MenuWidth");
   var g=ui.g;var clip=g.getClip();var alpha=g.getComposite();var tx=g.getTransform();
   g.setComposite(java.awt.AlphaComposite.SrcOver.derive((float)k));
   g.translate(left+width*.5,profileMenu?top+height:top);g.scale(.965+.035*k,.965+.035*k);g.translate(-left-width*.5,profileMenu?-top-height:-top);

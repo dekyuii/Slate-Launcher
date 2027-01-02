@@ -1,6 +1,6 @@
 # Slate Launcher
 
-[Download Slate 0.1.1 for Windows x64](https://github.com/dekyuii/Slate-Launcher/releases/download/v0.1.1/Slate-0.1.1-Windows-x64.zip) · [Release notes](https://github.com/dekyuii/Slate-Launcher/releases/tag/v0.1.1) · [In-game client](work/SlateClient/README.md)
+[Download Slate 0.1.2 for Windows x64](https://github.com/dekyuii/Slate-Launcher/releases/download/v0.1.2/Slate-0.1.2-Windows-x64.zip) · [Release notes](https://github.com/dekyuii/Slate-Launcher/releases/tag/v0.1.2) · [In-game client](work/SlateClient/README.md)
 
 **Launch Minecraft Java Edition, manage mods and paint resource packs in one Windows workspace.**
 
@@ -9,6 +9,16 @@
 ![Slate home with the selected game version, Fabric, popular mods and creation tools](launcher.png)
 
 Slate keeps each Minecraft version in its own instance. Pick a release, browse compatible projects, then switch to the editor or Pack Studio without closing your work. Guest mode lets you explore and create. Playing requires a Microsoft account with Minecraft Java Edition access.
+
+## New in 0.1.2 · In-game module browser
+
+Slate Client 0.6.2 gives all 55 modules distinct, rounded illustrations. The icons follow your accent colour in both grid and list views. The sidebar now shares the HUD menu’s row spacing and highlights, with the account menu aligned to the footer.
+
+To try it, select **Minecraft Java 1.21.6** with **Fabric**, enable **Slate Client** in Game settings and restart Minecraft. Press **Right Shift** in a world. Click a module to configure it or right-click for shortcuts.
+
+![All 55 Slate module illustrations rendered together in the default lavender accent](docs/images/modules.png)
+
+[Module settings, profiles and HUD controls](work/SlateClient/README.md)
 
 ## Discover content for your version
 

@@ -44,7 +44,7 @@ The validation hooks, legacy preview bridge and earlier laboratory prototypes ar
 
 ## Optional in-game client
 
-The 0.1.1 Windows download includes Slate Client 0.6.1 for Fabric on Minecraft Java 1.21.6. To build it from source, put JDK 21 on PATH, set $intermediary to your local Fabric intermediary client JAR for 1.21.6 and $libraries to your Minecraft libraries directory. Run the following from the repository root after the desktop build.
+The 0.1.2 Windows download includes Slate Client 0.6.2 for Fabric on Minecraft Java 1.21.6. To build it from source, put JDK 21 on PATH, set $intermediary to your local Fabric intermediary client JAR for 1.21.6 and $libraries to your Minecraft libraries directory. Run the following from the repository root after the desktop build.
 
 ```powershell
 .\work\SlateClient\build.ps1 -Intermediary $intermediary -Libraries $libraries -Output "$PWD\outputs\Desktop\runtime\slate-client-1.21.6.jar"
