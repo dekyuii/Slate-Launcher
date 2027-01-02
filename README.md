@@ -6,7 +6,7 @@
 
 [CurseForge integration](docs/CURSEFORGE.md) · [Build from source](docs/BUILD.md) · [Roadmap](ROADMAP.md) · [User guide](work/Slate-Guide.md)
 
-![Slate home with the selected game version, Fabric, popular mods and creation tools](launcher.png)
+![Slate full-bleed home screen with floating navigation and the Play 1.21.1 Fabric button over Tricky Trials artwork](docs/images/launcher-0.1.2.png)
 
 Slate keeps each Minecraft version in its own instance. Pick a release, browse compatible projects, then switch to the editor or Pack Studio without closing your work. Guest mode lets you explore and create. Playing requires a Microsoft account with Minecraft Java Edition access.
 
