@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -14,7 +14,7 @@ static class Brand {
  static readonly Geometry lower=Geometry.Parse("M84 73L47 94L15 76L31 67L47 76L84 55Z");
 
  // One vector drawing for the two title bars, the Windows icon and ICO export.
- static DrawingImage Draw(Brush top,Brush mid,Brush low,Brush tile){
+ internal static DrawingImage Draw(Brush top,Brush mid,Brush low,Brush tile){
   var art=new DrawingGroup();
   using(var d=art.Open()){
    if(tile!=null){
@@ -76,14 +76,37 @@ partial class Slate {
  sealed class TitleMark:StackPanel {
   readonly Image logo;
   readonly TextBlock name;
-  public TitleMark(bool small=false){
+  public TitleMark(bool small=false,bool divider=true){
    Orientation=Orientation.Horizontal;
    logo=Put(this,new Image{Source=Brand.Mark(),Width=small?15:20,Height=small?19:26},Dock.Left,small?7:10);
    name=Put(this,Word("Slate","LogoText",small?14:19));
    name.FontWeight=FontWeights.SemiBold;
    name.Margin=new Thickness(0,0,small?4:12,0);
-   Put(this,Rule(true));
+   if(divider)Put(this,Rule(true));
   }
+  // Local brushes keep hover out of the window icon and appearance preview.
+  SolidColorBrush[] tint;
+  public void Highlight(bool over,bool animate){
+   string[] keys={"LogoTop","LogoMid","LogoLow","LogoText"};
+   if(tint==null){
+    tint=Array.ConvertAll(keys,k=>new SolidColorBrush(Palette.Get(k).Color));
+    logo.Source=Brand.Draw(tint[0],tint[1],tint[2],null);
+    name.Foreground=tint[3];
+   }
+   for(int i=0;i<tint.Length;i++){
+    var brush=tint[i];var from=brush.Color;var to=Palette.Get(keys[i]).Color;
+    if(over){
+     var mix=i==3?Palette.Get("Accent").Color:Colors.White;
+     to=Color.FromArgb(to.A,(byte)((to.R*3+mix.R)/4),(byte)((to.G*3+mix.G)/4),(byte)((to.B*3+mix.B)/4));
+    }
+    brush.Color=to;
+    var fade=UI.Feedback.Tint(from,to,SlateTokens.Hover);
+    if(!over&&i==3)fade.Completed+=(s,e)=>{if(!IsMouseOver&&tint!=null&&tint[3]==brush)RestoreInk();};
+    brush.BeginAnimation(SolidColorBrush.ColorProperty,animate?fade:null);
+   }
+   if(!animate&&!over)RestoreInk();
+  }
+  public void RestoreInk(){logo.Source=Brand.Mark();name.Foreground=B("LogoText");tint=null;}
   public void Display(TitleOptions options){
    logo.Visibility=options.HideLogo?Visibility.Collapsed:Visibility.Visible;
    name.Visibility=options.HideName?Visibility.Collapsed:Visibility.Visible;
@@ -94,7 +117,12 @@ partial class Slate {
  Button editorHome;
  Button HomeMark(DockPanel header,TitleMark mark){
   var link=Put(header,Btn("","",ShowLauncher,double.NaN,34,Clear,"Back to launcher home"));
-  link.Padding=new Thickness(0);link.Content=mark;
+  ((UI.MotionButton)link).Quiet=true;
+  link.ToolTip=null;link.Padding=new Thickness(0);link.Content=mark;
+  OnIntent(link,()=>WarmPage("Home"),85);
+  link.MouseEnter+=(s,e)=>mark.Highlight(true,Motion);
+  link.MouseLeave+=(s,e)=>mark.Highlight(false,Motion);
+  link.Unloaded+=(s,e)=>mark.RestoreInk();
   link.SetBinding(VisibilityProperty,new System.Windows.Data.Binding("Visibility"){Source=mark});
   mark.Display(state.TitleBar);return link;
  }

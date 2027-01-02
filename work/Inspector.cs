@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Diagnostics;
@@ -87,17 +87,22 @@ partial class Slate {
    string failure="";
    readonly Stopwatch clock=Stopwatch.StartNew();
    readonly List<double> frames=new List<double>(),latencies=new List<double>(),render=new List<double>(),sharing=new List<double>();
+   int testScene;
    int step;long lastFrame,startedAt;int[] restored;
    readonly TaskCompletionSource<bool> done=new TaskCompletionSource<bool>();
    static void Check(int h){if(h!=0)throw new Exception("Direct3D "+h.ToString("X"));}
    public Inspection(Studio owner){
-    s=owner;host=s.host;room=Math.Max(0,Math.Min(4,host.opt.lightRoom));
+    s=owner;host=s.host;
+    fixture=BlockTest?0:host.opt.blockFixture;
+    if(fixture<0||fixture>9||fixture==8)fixture=0;
+    if(BlockTest||host.opt.entityFixture!=8)host.opt.entityFixture=0;
+    room=Math.Max(0,Math.Min(4,host.opt.lightRoom));
     if(host.opt.previewCameras!=null)foreach(var entry in host.opt.previewCameras)if(entry.Value!=null&&entry.Value.Length==5)s.viewpoints[entry.Key]=entry.Value;
     var light=host.opt.previewLight;
     if(light!=null&&light.Length==4&&light.All(v=>v>=0)&&light[0]<=15&&light[1]<=15&&light[2]<=100&&light[3]<5){s.savedSky=light[0];s.savedLamp=light[1];s.savedGamma=light[2];s.savedBiome=light[3];}
     sky=s.savedSky;lamp=s.savedLamp;gamma=s.savedGamma;biome=s.savedBiome;
     var box=new DockPanel();s.sceneCard.Child=box;
-    toolbar=Put(box,new DockPanel{Height=32,Margin=new Thickness(9,8,8,5)},Dock.Top);
+    toolbar=Put(box,new DockPanel{Height=32,Margin=new Thickness(10,9,10,9)},Dock.Top);
     var footer=Put(box,new DockPanel{Margin=new Thickness(11,6,8,8),Height=32},Dock.Bottom);
     Put(footer,s.Tool("restore","Reset view",Reset),Dock.Right);
     Put(footer,s.Tool("plus","Zoom in",()=>Zoom(.88f)),Dock.Right);
@@ -132,16 +137,17 @@ partial class Slate {
    void Zoom(float k){if(!Hand)tz=Clamp(tz*k,.55,14);}
    void Remember(){
     if(kind=="")return;
-    s.viewpoints[kind+mode]=new[]{ty,tx,tz,tpx,tpy};
+    s.viewpoints[CameraKey]=new[]{ty,tx,tz,tpx,tpy};
    }
    void Defaults(bool read){
     float[] p;
-    if(read&&s.viewpoints.TryGetValue(kind+mode,out p)){ty=p[0];tx=p[1];tz=p[2];tpx=p[3];tpy=p[4];}
+    if(read&&s.viewpoints.TryGetValue(CameraKey,out p)){ty=p[0];tx=p[1];tz=p[2];tpx=p[3];tpy=p[4];}
     else{
      tx=kind=="Entity"?.11f:kind=="Item"||kind.StartsWith("Inventory")?0:.48f;
      ty=kind=="Entity"?.32f:kind=="Item"||kind.StartsWith("Inventory")?0:.65f;
      tpx=tpy=0;tz=kind=="Entity"?4.8f:kind=="Item"||kind.StartsWith("Inventory")?2.4f:stand||adjacent?5.4f:2.85f;
     }
+    if(Scene!=0&&(!read||!s.viewpoints.ContainsKey(CameraKey))){tx=.33f;ty=.32f;tz=Scene==8?5.7f:9.1f;}
     if(!BlockTest){y=ty;x=tx;px=tpx;py=tpy;zoom=tz;}
     dirty=true;
    }
@@ -162,24 +168,40 @@ partial class Slate {
    }
    readonly string[] rooms={"Manual samples","Open sky","Torch room","Glowstone room","Sealed room"};
    int room;
+   readonly string[] scenes={"Neutral studio","Material lab","Lighting chamber","Transparency lab","Overworld materials","Nether materials","End materials","Interior build","Equipment studio","Redstone lab"};
+   int fixture;
+   int Scene {get{return kind=="Entity"?host.opt.entityFixture:kind=="Block"?fixture:0;}}
+   string CameraKey {get{return kind+mode+(Scene==0?"":"/"+Scene);}}
+   void SceneMenu(Button b){
+    var choices=Enumerable.Range(0,scenes.Length).Where(i=>i==0||(kind=="Entity"?i==8:i!=8));
+    host.Popup(b,choices.Select(i=>ActPair((Scene==i?"✓  ":"")+scenes[i],()=>{
+     Remember();
+     if(kind=="Entity")host.opt.entityFixture=i;
+     else{
+      fixture=host.opt.blockFixture=i;stand=false;adjacent=i==1||i==3;
+      room=host.opt.lightRoom=i==2?4:i==0?0:1;
+     }
+     Defaults(true);Tools();
+    })));
+   }
    void SetLight(int a,int b){room=host.opt.lightRoom=0;sky=s.savedSky=a;lamp=s.savedLamp=b;dirty=true;}
    void Lights(Button b){
     host.Popup(b,new[]{
      ActPair("Block scene · "+rooms[room],()=>host.Popup(b,rooms.Select((n,i)=>ActPair((i==room?"✓  ":"")+n,()=>{room=host.opt.lightRoom=i;dirty=true;})))),
      ActPair("Daylight",()=>SetLight(15,0)),ActPair("Sunset",()=>SetLight(10,0)),
      ActPair("Night",()=>SetLight(4,0)),ActPair("Underground",()=>SetLight(0,12)),
-     ActPair("Sky light · "+sky,()=>host.Popup(b,Enumerable.Range(0,16).Reverse().Select(i=>ActPair(i.ToString(),()=>SetLight(i,lamp))))),
-     ActPair("Block light · "+lamp,()=>host.Popup(b,Enumerable.Range(0,16).Select(i=>ActPair(i.ToString(),()=>SetLight(sky,i))))),
-     ActPair("Brightness · "+gamma+"%",()=>host.Popup(b,Enumerable.Range(0,11).Select(i=>ActPair(i*10+"%",()=>{gamma=s.savedGamma=i*10;dirty=true;})))),
-     ActPair("Mipmaps · "+mip,()=>host.Popup(b,Enumerable.Range(0,5).Select(i=>ActPair(i.ToString(),()=>{mip=i;dirty=true;})))),
-     ActPair("Biome · "+regions[biome],()=>host.Popup(b,regions.Select((n,i)=>ActPair(n,()=>{biome=s.savedBiome=i;dirty=true;})))),
+     ActPair("Sky light · "+sky,()=>host.Popup(b,Enumerable.Range(0,16).Reverse().Select(i=>ActPair((i==sky?"\u2713  ":"")+i,()=>SetLight(i,lamp))))),
+     ActPair("Block light · "+lamp,()=>host.Popup(b,Enumerable.Range(0,16).Select(i=>ActPair((i==lamp?"\u2713  ":"")+i,()=>SetLight(sky,i))))),
+     ActPair("Brightness · "+gamma+"%",()=>host.Popup(b,Enumerable.Range(0,11).Select(i=>ActPair((i*10==gamma?"\u2713  ":"")+i*10+"%",()=>{gamma=s.savedGamma=i*10;dirty=true;})))),
+     ActPair("Mipmaps · "+mip,()=>host.Popup(b,Enumerable.Range(0,5).Select(i=>ActPair((i==mip?"\u2713  ":"")+i,()=>{mip=i;dirty=true;})))),
+     ActPair("Biome · "+regions[biome],()=>host.Popup(b,regions.Select((n,i)=>ActPair((biome==i?"\u2713  ":"")+n,()=>{biome=s.savedBiome=i;dirty=true;})))),
      ActPair(paper?"Dark background":"Light background",()=>{paper=!paper;dirty=true;})});
    }
    void Options(Button b){
-    var menu=new[]{ActPair("Auto orbit",()=>{spin=!spin;Update();})}.ToList();
+    var menu=new[]{ActPair((spin?"\u2713  ":"")+"Auto orbit",()=>{spin=!spin;Update();})}.ToList();
     if(Hand)menu.Clear();
     if(kind=="Block")menu.Add(ActPair(action==7?"Stop break stages":"Play break stages",()=>{action=action==7?0:7;time=0;paused=false;Update();}));
-    if(kind=="Block")menu.Add(ActPair(stand?"Hide stone base":"Show stone base",()=>{stand=!stand;Reset();}));
+    if(kind=="Block"&&Scene==0)menu.Add(ActPair(stand?"Hide stone base":"Show stone base",()=>{stand=!stand;Reset();}));
     if(kind=="Block")menu.Add(ActPair(adjacent?"Hide neighbours":"Show neighbours",()=>{adjacent=!adjacent;Reset();}));
     if(kind=="Block")menu.Add(ActPair(flat?"Enable smooth lighting":"Disable smooth lighting",()=>{flat=!flat;Update();}));
     if(kind=="Item"){
@@ -193,7 +215,7 @@ partial class Slate {
     if(kind=="Entity"){
      if(index>=names.Length)return;
      string key=names[index];
-     menu.Add(ActPair(focus?"Show full model":"Isolate selected faces",()=>{focus=!focus;dirty=true;if(focus&&s.selection.IsEmpty)s.Note("Select a texture region on the canvas to isolate its faces.");}));
+     if(focus||!s.selection.IsEmpty)menu.Add(ActPair(focus?"Show full model":"Isolate selected faces",()=>{focus=!focus&&!s.selection.IsEmpty;dirty=true;}));
      if(key.StartsWith("player")||key.StartsWith("elytra")||key.Contains("armor"))menu.Add(ActPair(key.EndsWith("#main")&&key.StartsWith("player")?(gear?"Hide diamond armour":"Show diamond armour"):(gear?"Hide player":"Show player"),()=>{gear=!gear;Update();}));
      if(key=="shield#main"&&s.version=="1.21.6")menu.Add(ActPair(action==6?"Inspect shield":"Block in first person",()=>{action=action==6?0:6;Update();}));
      if(key=="player#main"||key=="player_slim#main"){
@@ -211,7 +233,8 @@ partial class Slate {
     toolbar.Children.Clear();
     Put(toolbar,s.Tool("x","Close preview",s.BlockOpen),Dock.Right);
     Put(toolbar,s.Tool("panel-right",s.splitScene?"Browse textures":"Paint beside preview",()=>{s.SetSplit();Tools();}),Dock.Right);
-    Button light=null,more=null;
+    Button light=null,more=null,scenesButton=null;
+    if(kind=="Block"||kind=="Entity")scenesButton=Put(toolbar,s.Tool("layers","Scenes · "+scenes[Scene],()=>SceneMenu(scenesButton)),Dock.Right);
     if(s.version!="1.21.1")light=Put(toolbar,s.Tool("sunlight","Lighting and biome",()=>Lights(light)),Dock.Right);
     more=Put(toolbar,s.Tool("settings","View and animation",()=>Options(more)),Dock.Right);
     screen.Stretch=Hand?Stretch.Uniform:Stretch.UniformToFill;
@@ -220,7 +243,7 @@ partial class Slate {
     if(names.Length<2)Put(toolbar,Word(title,Ink,13));
     else{
      var button=Put(toolbar,host.PickButton(title,"box",double.NaN,b=>Models(b,index/12)));
-     button.ToolTip=title+"  ·  "+names.Length+" models";
+     button.Height=30;button.Margin=new Thickness(0,0,6,0);button.MinWidth=0;((TextBlock)((DockPanel)button.Content).Children[2]).TextTrimming=TextTrimming.CharacterEllipsis;button.ToolTip=title+"  ·  "+names.Length+" models";
     }
    }
    public void Change(){
@@ -384,8 +407,8 @@ partial class Slate {
      string id=current,meta=s.pic.meta,reply="";
      var region=focus?s.selection:Int32Rect.Empty;
      if(region.IsEmpty)region=new Int32Rect(0,0,0,0);
-     int h=s.pic.h,flags=(resetAtlas?128:0)|(data!=null?1:0)|(floor?2:0)|(gear?4:0)|(glint?8:0)|(paused?16:0)|(paper?32:0)|(BlockTest&&step<=75?64:0);
-     byte[] options={(byte)(kind=="Entity"||current.StartsWith("entity/player/")?outfit:mode),(byte)action,(byte)sun,(byte)light,(byte)biome,(byte)gamma,(byte)(mip*2+(flat?1:0)+(adjacent?16:0)+room*32)};
+     int h=s.pic.h,flags=(resetAtlas?128:0)|(data!=null?1:0)|(floor?2:0)|(gear?4:0)|(glint?8:0)|(paused?16:0)|(paper?32:0)|(BlockTest&&step<=82?64:0);
+     byte[] options={(byte)(kind=="Entity"||current.StartsWith("entity/player/")?outfit:mode),(byte)action,(byte)sun,(byte)light,(byte)(biome+8*(BlockTest?testScene:Scene)),(byte)gamma,(byte)(mip*2+(flat?1:0)+(adjacent?16:0)+room*32)};
      float t=time;
      if(resetAtlas||names.Length==0){
       resetAtlas=false;files.Clear();
@@ -422,11 +445,11 @@ partial class Slate {
      if(id!=current||resetAtlas)return;
      if(parts.Length>3){
       names=parts.Skip(3).ToArray();if(index>=names.Length)index=0;
-      if(kind!=parts[0]){if(kind!=""){Remember();mode=action=0;gear=glint=stand=false;dirty=true;}kind=parts[0];if(!BlockTest)Defaults(true);}
+      if(kind!=parts[0]){if(kind!=""){Remember();mode=action=0;gear=glint=stand=false;dirty=true;}kind=parts[0];if(!BlockTest){adjacent=Scene==1||Scene==3;Defaults(true);}}
      }
      moving=parts[1]=="1";layer=int.Parse(parts[2]);if(parts.Length>3)Tools();
      message.Visibility=Visibility.Collapsed;surfaceBox.Visibility=Visibility.Visible;
-     status.Text=kind.StartsWith("Inventory")?kind:(kind=="Block"?new[]{"Opaque","Cutout","Translucent"}[layer]:kind=="Item"?modes[mode]:kind)+(room>0&&(kind=="Block"||kind=="Liquid")?"   ·   "+rooms[room]:"   ·   Sky "+sun+"   ·   Block "+light);
+     status.Text=kind.StartsWith("Inventory")?kind:(Scene==0?"":scenes[Scene]+"   ·   ")+(kind=="Block"?new[]{"Opaque","Cutout","Translucent"}[layer]:kind=="Item"?modes[mode]:kind)+(room>0&&(kind=="Block"||kind=="Liquid")?"   ·   "+rooms[room]:"   ·   Sky "+sun+"   ·   Block "+light);
      status.ToolTip=Hand?"First-person projection · 70°":"Drag to orbit · Shift + drag to pan · Scroll to zoom";
      if(BlockTest)Measure(changed,timings);
     }catch(Exception ex){if(!stopped&&ready){ready=false;Fail(ex.Message);}done.TrySetResult(true);}
@@ -464,6 +487,8 @@ partial class Slate {
     string[] samples={"block/diamond_ore","block/stone","block/oak_planks","block/oak_trapdoor","block/glass","block/red_stained_glass","block/grass_block_top","block/oak_log","block/oak_leaves","block/sea_lantern","item/diamond_sword","item/apple","item/diamond_sword","item/diamond_sword","item/diamond_sword","entity/player/wide/steve","entity/player/slim/alex","entity/zombie/zombie","entity/creeper/creeper","entity/equipment/humanoid/diamond","entity/equipment/wings/elytra","ns/study/block/test","item/bow","block/oak_planks","block/stone","block/grass_block_top","block/grass_block_top","entity/cow/temperate_cow","entity/player/wide/steve","block/sea_lantern","block/sea_lantern","block/lava_still","block/stone","block/glass","block/oak_leaves","entity/chest/normal","entity/bed/red","entity/shield_base","entity/banner_base","block/water_still","block/lava_still","block/stone","item/bow","block/diamond_ore","block/diamond_ore","block/stone","block/stone","block/stone","block/glowstone","block/torch","item/diamond_sword","item/diamond_sword","item/apple","item/potion","item/bow","item/crossbow_standby","entity/shield_base","entity/player/wide/steve","block/stone","block/stone","item/diamond_sword","entity/player/wide/steve","block/diamond_ore"};
     bool legacy=s.version=="1.21.1";
     if(Environment.GetEnvironmentVariable("SLATE_VANILLA_TEST")=="yes")samples[21]="block/stone";
+    if(!legacy&&Environment.GetEnvironmentVariable("SLATE_TEST_SCENES")=="yes")
+     samples=samples.Take(62).Concat(new[]{"block/quartz_block_side","block/stone","block/glass","block/oak_planks","block/nether_bricks","block/purpur_block","block/bookshelf","entity/player/wide/steve","block/redstone_lamp","block/diamond_ore"}).ToArray();
     if(legacy)samples=new[]{"block/diamond_ore","block/stone","block/oak_planks","block/glass","item/diamond_sword","item/apple","block/diamond_ore"};
     if(step<samples.Length){
      if(step>0&&step!=44)Shot("asset"+(step-1));
@@ -501,6 +526,10 @@ partial class Slate {
      if(step==60){action=5;mode=2;time=.04f;paused=true;}
      if(step==61){action=3;zoom=tz=4.5f;}
      if(step==62){mode=action=0;paused=false;}
+     if(samples.Length>70&&step>=62){
+      testScene=step==71?0:step-61;room=testScene==2?4:testScene==0?0:1;gear=testScene==8;
+      adjacent=testScene==1||testScene==3;zoom=tz=testScene==0?2.85f:9.1f;y=ty=.32f;x=tx=.33f;
+     }
      if(step==44){s.pic.meta="";Change();}
      if(step==43){s.pic.meta="{invalid";Change();}
      if(step==29){s.pic.meta="{\"animation\":{\"frametime\":1}}";Change();}
@@ -520,6 +549,7 @@ partial class Slate {
      }else throw new Exception("Unknown test subject");
      Change();restored=(int[])s.pic.Layer.px.Clone();
     }
+    if(step==79&&Environment.GetEnvironmentVariable("SLATE_TEST_FIXTURE")=="yes"){testScene=1;room=1;adjacent=true;zoom=tz=9.1f;}
     if(step==85&&recovery&&s.failures==0){child.Kill();child.WaitForExit(1500);}
     if(step>endStep){
      var report=subject+" · Frame interval, native draw + edit, GPU handoff, edit to WPF submit, edit to next WPF rendering callback. Median / p95 / p99.\nSamples "+frames.Count+" · "+(frames.Count*1000/frames.Sum()).ToString("F2")+" FPS · "+frames.Count(dt=>dt>20)+" over 20ms\n";

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Windows;
@@ -157,12 +157,12 @@ partial class Slate {
   a.KeyFrames.Add(new EasingDoubleKeyFrame(end,KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(delay+length)),new CubicEase{EasingMode=EasingMode.EaseOut}));
   a.Freeze();return a;
  }
- void Arrive(FrameworkElement panel,int x,int y,int delay=0,int length=208){
+ void Arrive(FrameworkElement panel,int x,int y,int delay=0,int length=SlateTokens.Window,double alpha=.38){
   if(panel==null||panel.Visibility!=Visibility.Visible||!Motion||!IsLoaded)return;
   var movement=new TranslateTransform();panel.RenderTransform=movement;
   if(x!=0)Glide(movement,TranslateTransform.XProperty,x,0,delay,length);
   if(y!=0)Glide(movement,TranslateTransform.YProperty,y,0,delay,length);
-  panel.Opacity=1;panel.BeginAnimation(OpacityProperty,Arrival(.38,1,delay,Math.Min(156,length)));
+  panel.Opacity=1;panel.BeginAnimation(OpacityProperty,Arrival(alpha,1,delay,length));
  }
  void EditorArrival(){
   Arrive(frame,0,-7);Arrive(railFrame,-8,0,12);Arrive(side,-12,0,20);

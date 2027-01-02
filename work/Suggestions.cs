@@ -33,7 +33,7 @@ partial class Slate {
   for(int n=0;n<completions.Count;n++)completions[n].Background=B(n==suggestionIndex?Active:Clear);
  }
  void Suggest(bool force){
-  HideCompletion();CloseHint();
+  bool fresh=suggestions==null;HideCompletion();CloseHint();
   if(code.IsReadOnly||overlay!=null||!code.IsKeyboardFocusWithin||!CanSuggest)return;
   int end=code.CaretOffset;
   var line=code.Document.GetLineByOffset(end);
@@ -80,7 +80,7 @@ partial class Slate {
   double h=12+30*options.Count,y=point.Y+caret.Height+4;
   if(y+h>surface.ActualHeight-10)y=point.Y-h-4;
   suggestions.Margin=new Thickness(Math.Max(8,Math.Min(point.X-12,surface.ActualWidth-316)),Math.Max(8,y),0,0);
-  Put(surface,suggestions);Panel.SetZIndex(suggestions,80);
+  Put(surface,suggestions);Panel.SetZIndex(suggestions,80);if(fresh)PickerZoom(suggestions,.987,SlateTokens.Dropdown);
  }
  void SuggestManual(){code.Focus();Suggest(true);}
  void GoDefinition(){

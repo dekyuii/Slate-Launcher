@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.IO;
@@ -118,25 +118,19 @@ partial class Slate {
    if(name=="Console")ChangeGlyph(expandButton,full?"shrink":"expand",18,full?"Restore output window":"Expand output");
   };
  }
- bool noHero,noWorkspace,noPopular;
- void HomePanels(DockPanel grid,Border hero,DockPanel cards,Border workspace,Border popular,Action fitHero,Action fitTools){
+ bool noHero;
+ void HomePanels(DockPanel grid,Border hero){
+  var page=landing;
   var menu=pagePanels;
   Action apply=()=>{
-   bool gameOff=noHero||menu.Floating("Game"),toolsOff=noWorkspace||menu.Floating("Workspace"),modsOff=noPopular||menu.Floating("Modrinth");
+   bool visible=!noHero&&!menu.Floating("Game");
    FinishResize();
-   hero.Visibility=grid.Children[1].Visibility=gameOff?Visibility.Collapsed:Visibility.Visible;
-   workspace.Visibility=toolsOff?Visibility.Collapsed:Visibility.Visible;
-   popular.Visibility=modsOff?Visibility.Collapsed:Visibility.Visible;
-   cards.Children[1].Visibility=toolsOff||modsOff?Visibility.Collapsed:Visibility.Visible;
-   cards.Visibility=toolsOff&&modsOff?Visibility.Collapsed:Visibility.Visible;
-   if(toolsOff&&modsOff){hero.Height=grid.ActualHeight;grid.Children[1].Visibility=Visibility.Collapsed;}else fitHero();
-   if(modsOff)workspace.Width=grid.ActualWidth;else fitTools();
+   hero.Visibility=visible?Visibility.Visible:Visibility.Collapsed;
+   page.SetHome(visible);
    menu.Fit();
   };
-  pagePanels.Add("Game",hero,()=>{noHero=!noHero;if(noHero&&noWorkspace&&noPopular)noPopular=false;apply();});
-  pagePanels.Add("Workspace",workspace,()=>{noWorkspace=!noWorkspace;if(noHero&&noWorkspace&&noPopular)noHero=false;apply();});
-  pagePanels.Add("Modrinth",popular,()=>{noPopular=!noPopular;if(noHero&&noWorkspace&&noPopular)noHero=false;apply();});
-  menu.Layout=apply;  grid.SizeChanged+=(s,e)=>apply();apply();
+  menu.Add("Game",hero,()=>{noHero=!noHero;apply();});
+  menu.Layout=apply;grid.SizeChanged+=(s,e)=>apply();apply();
  }
  sealed partial class Studio {
   Border colorCard,layerCard,colorGrip,toolsCard,canvasCard;

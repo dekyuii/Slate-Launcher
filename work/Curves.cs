@@ -94,6 +94,10 @@ namespace UI {
    bool button=TemplatedParent is Button&&CornerRadius.TopLeft==7;
    int r=(int)Math.Min(Math.Round((button?Palette.Size("ControlRadius"):CornerRadius.TopLeft)*scale),Math.Floor(Math.Min(w,h)*scale*.5+.00001));
    int line=stroke==null?0:(int)Math.Round((button&&BorderThickness.Left>0?Palette.Size("ButtonWeight"):BorderThickness.Left)*scale);
+   var owner=TemplatedParent as MotionButton;
+   if(owner!=null&&owner.VectorCorners&&line==0){
+    dc.DrawRoundedRectangle(Background,null,new Rect(RenderSize),r/scale,r/scale);return;
+   }
    if(button&&r<=line){
     double inset=.5*line/scale;
     dc.DrawRoundedRectangle(fill,line==0?null:new Pen(stroke,line/scale),new Rect(inset,inset,Math.Max(0,w-2*inset),Math.Max(0,h-2*inset)),r/scale,r/scale);return;

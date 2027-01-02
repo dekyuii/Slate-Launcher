@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Collections.Generic;
 using System.Linq;
@@ -68,14 +68,14 @@ partial class Slate {
  void ContextAt(Point pt,List<Option> items,bool key=false){
  if(overlay!=null)CloseLayer();
  var col=new StackPanel();contextRows=col;
- var panel=Box(col,5,"Context",12);panel.Width=218;panel.Background=B("Context");panel.BorderBrush=B("ContextLine");
+ var panel=Box(col,4,"Context",12);panel.Width=218;panel.Background=B("Context");panel.BorderBrush=B("ContextLine");
  var buttons=new List<Button>();
  foreach(var opt in items){
  if(opt==null){Put(col,Rule()).Margin=new Thickness(8,4,8,4);continue;}
  var b=Put(col,Btn("","",()=>{CloseLayer();opt.Call();},double.NaN,32));
- AutomationProperties.SetName(b,opt.Label);b.HorizontalContentAlignment=HorizontalAlignment.Stretch;b.Padding=new Thickness(10,0,9,0);
+ AutomationProperties.SetName(b,opt.Label);b.HorizontalContentAlignment=HorizontalAlignment.Stretch;b.Padding=new Thickness(12,0,12,0);
  string ink=opt.Warn?Red:Ink;
- var row=new DockPanel();Put(row,Icon(opt.Glyph,16,opt.Warn?Red:null),Dock.Left,10);if(opt.Warn)b.Uid="danger";
+ var row=new DockPanel();Put(row,Icon(opt.Glyph,16,opt.Warn?Red:null),Dock.Left,8);if(opt.Warn)b.Uid="danger";
  if(opt.Hint!="")Put(row,Word(opt.Hint,Muted,12),Dock.Right);
  Put(row,Word(opt.Label,ink,13));b.Content=row;buttons.Add(b);
  }
@@ -87,7 +87,7 @@ partial class Slate {
  KeyboardNavigation.SetTabNavigation(canvas,KeyboardNavigationMode.Cycle);
  canvas.PreviewKeyDown+=(s,e)=>{if(e.Key!=Key.Up&&e.Key!=Key.Down)return;int idx=buttons.FindIndex(x=>x.IsKeyboardFocused);
  buttons[(idx<0?(e.Key==Key.Up?buttons.Count-1:0):(idx+buttons.Count+(e.Key==Key.Up?-1:1))%buttons.Count)].Focus();e.Handled=true;};
- if(key)buttons[0].Focus();else canvas.Focus();PickerZoom(panel,.965,165);
+ if(key)buttons[0].Focus();else canvas.Focus();PickerZoom(panel,.965,SlateTokens.Dropdown);
  }
  List<Option> ItemMenu(string n,bool folder,bool tab=false){
  var a=new List<Option>();bool project=n=="";
@@ -205,15 +205,6 @@ partial class Slate {
  if(d.ShowDialog(this)==true){File.WriteAllText(d.FileName,P.Files[n]);Log("Exported "+n);}
  }
 
- Border notice;
- async void Notify(string message,Action undo=null){
- if(notice!=null)surface.Children.Remove(notice);
- var row=new DockPanel();Put(row,Icon(undo==null?"circle-check":"trash-2",17,undo==null?Green:message.StartsWith("Removed ")?Red:Sun),Dock.Left,10);
- if(undo!=null)Put(row,Btn("","Undo",()=>{surface.Children.Remove(notice);notice=null;undo();},60,28,Active),Dock.Right);
- var label=Put(row,Txt(message,13));if(message.StartsWith("Removed "))label.Foreground=B(Red);label.MaxWidth=295;label.Margin=new Thickness(0,0,10,0);
- var tile=notice=Put(surface,Box(row,9,"Notice",12));tile.BorderBrush=B("NoticeLine");tile.Padding=new Thickness(14,8,10,8);tile.Margin=new Thickness(0,0,0,28);tile.HorizontalAlignment=HorizontalAlignment.Center;tile.VerticalAlignment=VerticalAlignment.Bottom;Reveal(tile,0,12,0,210);
- await Task.Delay(undo==null?2100:6400);if(notice!=tile)return;Glide(tile,OpacityProperty,0,175);await Task.Delay(185);if(notice==tile){surface.Children.Remove(tile);notice=null;}
- }
  void ConfirmAction(string title,string detail,string label,Action apply){
  var stack=new StackPanel();var top=Put(stack,Row());Put(top,Icon("trash-2",20,Red),Dock.Left,10);Put(top,Txt(title,17,true)).MaxWidth=336;
  var note=Put(stack,Word(detail,"DetailText",14));note.TextWrapping=TextWrapping.Wrap;note.Margin=new Thickness(0,14,0,22);note.LineHeight=21;
@@ -275,7 +266,7 @@ partial class Slate {
  void Purge(Trashed t){
  ConfirmAction(t==null?"Empty Trash?":"Delete permanently?",(t==null?"All "+state.Bin.Count+" items":"“"+t.Path+"”")+" will be removed from Slate’s Trash. This cannot be undone.","Delete permanently",()=>{
  if(t==null)state.Bin.Clear();else state.Bin.Remove(t);
- if(notice!=null){surface.Children.Remove(notice);notice=null;}
+ if(editorUndo!=null)editorUndo.Dismiss();
  Persist();CountTrash();TrashView();
  });
  }

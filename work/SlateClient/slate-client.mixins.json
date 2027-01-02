@@ -1,0 +1,1 @@
+{"required": true, "package": "slate.mixin", "compatibilityLevel": "JAVA_21", "client": ["Hud", "Keys", "Mouse", "Lens", "FrameBudget", "Options", "CameraInput", "Bobbing", "Held", "Flames", "Sky", "Reticle", "Messages"], "injectors": {"defaultRequire": 1}}

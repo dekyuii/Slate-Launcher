@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -61,14 +61,11 @@ partial class Slate {
  var tween=new DoubleAnimation(start,end,TimeSpan.FromMilliseconds(duration)){BeginTime=TimeSpan.FromMilliseconds(delay),EasingFunction=ease,FillBehavior=FillBehavior.Stop};
  if(target is UIElement)((UIElement)target).BeginAnimation(property,tween);else ((Animatable)target).BeginAnimation(property,tween);
  }
- void Reveal(FrameworkElement item,int dx=0,int dy=6,int delay=0,int duration=210,double alpha=.25){
+ void Reveal(FrameworkElement item,int dx=0,int dy=6,int delay=0,int duration=SlateTokens.Window,double alpha=.25){
  if(!Motion||!IsLoaded)return;
- var t=new TranslateTransform();item.RenderTransform=t;
- Animate(t,TranslateTransform.XProperty,dx,0,duration,delay);Animate(t,TranslateTransform.YProperty,dy,0,duration,delay);
- var tween=new DoubleAnimation(alpha,1,TimeSpan.FromMilliseconds(duration)){BeginTime=TimeSpan.FromMilliseconds(delay),FillBehavior=FillBehavior.Stop,EasingFunction=new QuadraticEase{EasingMode=EasingMode.EaseOut}};
- item.Opacity=alpha;tween.Completed+=(s,e)=>item.Opacity=1;item.BeginAnimation(OpacityProperty,tween);
+ Arrive(item,dx,dy,delay,duration,alpha);
  }
- void Entrance(){Reveal(frame,0,-6,0,245);Reveal(railFrame,-6,0,25,240);Reveal(side,-10,0,48,245);Reveal(editor,0,9,70,260);Reveal(console,0,10,106,255);Reveal(right,10,0,130,270);}
+ void Entrance(){Reveal(frame,0,-6,0,SlateTokens.Window);Reveal(railFrame,-6,0,25,SlateTokens.Window);Reveal(side,-10,0,48,SlateTokens.Window);Reveal(editor,0,9,70,SlateTokens.Window);Reveal(console,0,10,106,SlateTokens.Window);Reveal(right,10,0,130,SlateTokens.Window);}
  static Border Box(UIElement child,int pad=12,string color=Paper,int radius=12){
  return new UI.SmoothBorder{Child=child,Padding=new Thickness(pad),Background=Surface(color),CornerRadius=new CornerRadius(radius),BorderBrush=B(color==Paper?"PanelLine":"FieldLine"),BorderThickness=new Thickness(1)};}
  Button Btn(string icon,string label,Action action,double width=32,double height=32,string bg=Clear,string hint=null,int iconSize=0,string iconInk=null){
@@ -80,12 +77,13 @@ partial class Slate {
  bool filled=bg==Raised;
  if(iconInk=="ToolOpen"||iconInk=="ToolSave"||iconInk=="ToolClear")bg="ToolButton";
  if(primary&&label=="Run")bg="RunFill";else if(primary&&label=="Build")bg="BuildFill";
- var b=new Button{Content=content,Width=width,Height=height,Template=template,Background=Surface(bg),Cursor=Cursors.Hand,ToolTip=hint,HorizontalContentAlignment=HorizontalAlignment.Center,BorderBrush=B("ButtonLine"),BorderThickness=new Thickness(filled?1:0),RenderTransformOrigin=new Point(.5,.5)};
- if(Removal(hint)){
+ var b=new UI.MotionButton{Content=content,Width=width,Height=height,Template=template,Background=Surface(bg),Cursor=Cursors.Hand,ToolTip=hint,HorizontalContentAlignment=HorizontalAlignment.Center,BorderBrush=B("ButtonLine"),BorderThickness=new Thickness(filled?1:0),RenderTransformOrigin=new Point(.5,.5)};
+ if(string.Equals(hint,label,StringComparison.OrdinalIgnoreCase))b.ToolTip=null;
+ else if(Removal(hint)){
   var tip=Row();Put(tip,Icon("trash-2",15,Red),Dock.Left,7);Put(tip,Word(hint,Red));
   b.ToolTip=tip;
  }
- System.Windows.Automation.AutomationProperties.SetName(b,hint??label);b.Click+=(s,e)=>action();ToolTipService.SetInitialShowDelay(b,480);return b;
+ System.Windows.Automation.AutomationProperties.SetName(b,hint??label);b.Click+=(s,e)=>action();return b;
  }
  static Border Rule(bool vertical=false){var b=new Border{Background=B(Edge)};if(vertical){b.Width=1;b.Height=18;b.Margin=new Thickness(8,0,8,0);}else{b.Height=1;b.Margin=new Thickness(0,16,0,0);}return b;}
 
@@ -117,35 +115,64 @@ partial class Slate {
  }
  void Sync(string message,bool clean){
  if(sync==null)return;sync.Text=message;syncIcon.Opacity=clean?1:.3;
- if(clean&&Motion)Reveal(syncIcon,0,2,0,180);
+ if(clean&&Motion)Reveal(syncIcon,0,2,0,SlateTokens.Selection);
  }
  static TextBlock Word(string s,string tint,int sz=13){var t=Txt(s,sz);t.Foreground=B(tint);return t;}
  void Popup(Button anchor,IEnumerable<KeyValuePair<string,Action>> items){MakeMenu(anchor,items).IsOpen=true;}
  ContextMenu MakeMenu(FrameworkElement anchor,IEnumerable<KeyValuePair<string,Action>> items,bool previewFont=false){
- var m=new ContextMenu{PlacementTarget=anchor,Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom,VerticalOffset=5,FontFamily=Sans,MinWidth=Math.Max(176,anchor.ActualWidth),MaxHeight=390};
+ var m=new ContextMenu{PlacementTarget=anchor,Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom,VerticalOffset=5,FontFamily=Sans,MinWidth=Math.Max(SlateTokens.MenuWidth,anchor.ActualWidth),MaxHeight=390};
  m.Background=B("Menu");m.BorderBrush=B("MenuLine");
- m.Template=(ControlTemplate)XamlReader.Parse(@"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='ContextMenu'><Border Background='{TemplateBinding Background}' CornerRadius='10' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='1' Padding='5'><ScrollViewer VerticalScrollBarVisibility='Hidden'><ItemsPresenter/></ScrollViewer></Border></ControlTemplate>");
- var it=(ControlTemplate)XamlReader.Parse(@"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='MenuItem'><Border Name='Row' CornerRadius='6' Background='{TemplateBinding Background}' Padding='10,7'><ContentPresenter ContentSource='Header'/></Border><ControlTemplate.Triggers><Trigger Property='IsHighlighted' Value='False'><Setter TargetName='Row' Property='Background' Value='Transparent'/></Trigger><Trigger Property='IsEnabled' Value='False'><Setter TargetName='Row' Property='Opacity' Value='0.44'/></Trigger></ControlTemplate.Triggers></ControlTemplate>");
+ m.Template=(ControlTemplate)XamlReader.Parse(@"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='ContextMenu'><Border Background='{TemplateBinding Background}' CornerRadius='10' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='1' Padding='4'><ScrollViewer VerticalScrollBarVisibility='Hidden'><ItemsPresenter/></ScrollViewer></Border></ControlTemplate>");
+ var it=(ControlTemplate)XamlReader.Parse(@"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:ui='clr-namespace:UI;assembly=Slate' TargetType='MenuItem'><Grid VerticalAlignment='Center'><Border Name='Row' CornerRadius='6' Background='Transparent' Padding='12,0' MinHeight='32'><ContentPresenter ContentSource='Header'/></Border><ui:Feedback Highlight='{Binding IsHighlighted,RelativeSource={RelativeSource TemplatedParent}}' CornerRadius='6'/></Grid><ControlTemplate.Triggers><Trigger Property='IsEnabled' Value='False'><Setter TargetName='Row' Property='Opacity' Value='0.44'/></Trigger></ControlTemplate.Triggers></ControlTemplate>");
  foreach(var pair in items){var cols=pair.Key.Split(new[]{"    "},StringSplitOptions.None);var line=new DockPanel();if(cols.Length>1)Put(line,Word(cols[1],Muted,12),Dock.Right);if(previewFont){
   var mark=Put(line,Icon("check",16,Sun),Dock.Right);
   m.Opened+=(s,e)=>mark.Visibility=CodeFace==pair.Key?Visibility.Visible:Visibility.Hidden;
   Put(line,Word(pair.Key,Ink)).FontFamily=CodeFamily(pair.Key);
  }else {
-  string glyph=ActionGlyph(cols[0]);
-  if(glyph!=null)Put(line,Icon(glyph,16,Removal(cols[0])?Red:Muted),Dock.Left,10);
-  Put(line,Word(cols[0],Removal(cols[0])?Red:Ink),Dock.Left,20).MaxWidth=300;
+  bool selected=cols[0].StartsWith("\u2713");
+  if(selected){
+   cols[0]=cols[0].Substring(1).TrimStart();
+   Put(line,new Border{Width=6,Height=6,CornerRadius=new CornerRadius(3),Background=B(Sun),VerticalAlignment=VerticalAlignment.Center},Dock.Right);
+  }
+  string glyph=StudioGlyph(cols[0])??ActionGlyph(cols[0])??"layers";
+  if(glyph!=null)Put(line,Icon(glyph,16,Removal(cols[0])?Red:selected?Sun:Muted),Dock.Left,SlateTokens.Gap);
+  Put(line,Word(cols[0],Removal(cols[0])?Red:selected?Sun:Ink),Dock.Left,20).MaxWidth=300;
  }
- var item=new MenuItem{Header=line,Template=it,Background=B("MenuHover")};item.Click+=(s,e)=>pair.Value();m.Items.Add(item);}
- m.Opened+=(s,e)=>PickerZoom(m,.965,165);return m;
+ var item=new MenuItem{Header=line,Template=it,Background=B("MenuHover")};
+ if(pair.Key.StartsWith("\u2713")){item.Template=(ControlTemplate)XamlReader.Parse(@"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:ui='clr-namespace:UI;assembly=Slate' TargetType='MenuItem'><Grid VerticalAlignment='Center'><Border CornerRadius='6' Background='{TemplateBinding Background}' Padding='12,0' MinHeight='32'><ContentPresenter ContentSource='Header'/></Border><ui:Feedback Highlight='{Binding IsHighlighted,RelativeSource={RelativeSource TemplatedParent}}' CornerRadius='6'/></Grid></ControlTemplate>");}item.Click+=(s,e)=>pair.Value();m.Items.Add(item);}
+ m.Opened+=(s,e)=>PickerZoom(m,.965,SlateTokens.Dropdown);return m;
  }
- void CloseLayer(){if(gitBusy)return;if(overlay!=null)surface.Children.Remove(overlay);overlay=null;code.Focus();}
+ static string StudioGlyph(string title){
+ switch(title.Split('\u00b7')[0].Trim()){
+ case "All categories":return "filter";
+ case "System":return "settings";
+ case "World":return "landscape";
+ case "Input":return "keyboard";
+ case "Gear":return "box";
+ case "View":return "paint-eye";
+ case "Orbit":case "Auto orbit":return "orbit";
+ case "Main hand":case "Off hand":return "paint-pan";
+ case "Third person":case "Equipment studio":return "person";
+ case "Open sky":case "Daylight":case "Sky light":case "Brightness":case "Light background":return "sunlight";
+ case "Dark background":return "moon";
+ case "Block light":case "Torch room":case "Glowstone room":case "Lighting chamber":return "studio-lamp";
+ case "Block scene":case "Neutral studio":case "Sealed room":case "Interior build":return "home";
+ case "Manual samples":return "settings";
+ case "Underground":case "Biome":case "Overworld materials":case "Taiga":case "Jungle":case "Nether materials":case "End materials":return "landscape";
+ case "Material lab":case "Redstone lab":return "box";
+ case "White":return "square";
+ case "Transparency lab":case "Dark checks":case "White and grey":return "paint-grid";
+ }
+ return null;
+ }
+ void CloseLayer(){if(gitBusy)return;if(overlay!=null)DismissLayer(overlay);overlay=null;code.Focus();}
  void Layer(StackPanel content,int w){
  HideCompletion();if(overlay!=null)CloseLayer();
  var panel=Box(content,16,"Dialog",15);panel.Width=w;panel.BorderBrush=B("DialogLine");panel.HorizontalAlignment=HorizontalAlignment.Center;panel.VerticalAlignment=VerticalAlignment.Center;
  
  overlay=Put(surface,new UI.SmoothBorder{Background=B("Veil"),CornerRadius=backdrop.CornerRadius,Child=panel});
  overlay.MouseDown+=(s,e)=>{if(e.OriginalSource==overlay)CloseLayer();};
- KeyboardNavigation.SetTabNavigation(panel,KeyboardNavigationMode.Cycle);PickerZoom(panel,.965,165);
+ KeyboardNavigation.SetTabNavigation(panel,KeyboardNavigationMode.Cycle);PickerZoom(panel,.965,SlateTokens.Window);
  }
  void Commands(){
  var stack=new StackPanel();var results=new StackPanel();var view=new ScrollViewer{Content=results,Height=304,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden};
@@ -189,15 +216,15 @@ partial class Slate {
  }
  void SwitchControl(DockPanel panel,string name,bool v,Action<bool> set){
  var transform=new TranslateTransform(v?16:0,0);
- var dot=new UI.SmoothBorder{Width=14,Height=14,CornerRadius=new CornerRadius(7),Background=B(v?"SwitchDot":"SwitchIdle"),HorizontalAlignment=HorizontalAlignment.Left,RenderTransform=transform};
+ var dot=new UI.SmoothBorder{Width=SlateTokens.Knob,Height=SlateTokens.Knob,CornerRadius=new CornerRadius(7),Background=B(v?"SwitchDot":"SwitchIdle"),HorizontalAlignment=HorizontalAlignment.Left,RenderTransform=transform};
  Func<Brush> trackColor=()=>B(v?"SwitchOn":"SwitchOff");
- var track=new UI.SmoothBorder{Width=36,Height=20,CornerRadius=new CornerRadius(10),Background=trackColor(),Padding=new Thickness(3),Child=dot};
+ var track=new UI.SmoothBorder{Width=SlateTokens.SwitchWidth,Height=SlateTokens.SwitchHeight,CornerRadius=new CornerRadius(10),Background=trackColor(),Padding=new Thickness(3),Child=dot};
  var b=Put(panel,Btn("","",()=>{v=!v;double x=transform.X;var from=((SolidColorBrush)track.Background).Color;transform.X=v?16:0;
  dot.Background=B(v?"SwitchDot":"SwitchIdle");
  if(Motion){
-  Animate(transform,TranslateTransform.XProperty,x,transform.X,185);
+  Animate(transform,TranslateTransform.XProperty,x,transform.X,SlateTokens.Toggle);
   var paint=new SolidColorBrush(from);track.Background=paint;
-  var tween=new ColorAnimation(from,((SolidColorBrush)trackColor()).Color,TimeSpan.FromMilliseconds(160));
+  var tween=UI.Feedback.Tint(from,((SolidColorBrush)trackColor()).Color,SlateTokens.Toggle);
   tween.Completed+=(s,e)=>{if(track.Background==paint)track.Background=trackColor();};
   paint.BeginAnimation(SolidColorBrush.ColorProperty,tween);
  }else track.Background=trackColor();
@@ -210,11 +237,11 @@ partial class Slate {
  var t=Put(row,Btn(FileGlyph(name),Path.GetFileName(name),()=>Open(name),box.Width-32,box.Height-2,Clear,name,0,ItemColor(name,false,true)));t.Padding=new Thickness(10,0,0,0);t.HorizontalContentAlignment=HorizontalAlignment.Left;
  var caption=(TextBlock)((StackPanel)t.Content).Children[1];caption.Foreground=B(on?"TabTitle":"IdleTabTitle");caption.FontWeight=on?FontWeights.SemiBold:FontWeights.Regular;FadeClip.Wrap(t,name);
  bool pinned=P.Pinned.Contains(name);var close=Put(row,Btn(pinned?"pin":"x","",()=>{if(pinned)Pin(name);else CloseTab(name);},30,box.Height-2,Clear,pinned?"Unpin tab":"Close tab"));close.Opacity=on?.86:.55;
- ItemBindings(box,name,false,true);if(on&&!paintingTabs){Dispatcher.BeginInvoke(new Action(()=>box.BringIntoView(new Rect(-26,0,194,36))));if(tabs.IsLoaded)Reveal(box,0,2,0,155,.70);}
+ ItemBindings(box,name,false,true);if(on&&!paintingTabs){Dispatcher.BeginInvoke(new Action(()=>box.BringIntoView(new Rect(-26,0,194,36))));if(tabs.IsLoaded)Reveal(box,0,2,0,SlateTokens.Selection,.70);}
  }
  void Pulse(FrameworkElement el){
  if(!Motion)return;var s=new ScaleTransform(1,1);el.RenderTransformOrigin=new Point(.5,.5);el.RenderTransform=s;
- Animate(s,ScaleTransform.ScaleXProperty,.92,1,210);Animate(s,ScaleTransform.ScaleYProperty,.92,1,210);
+ Animate(s,ScaleTransform.ScaleXProperty,.92,1,SlateTokens.Dropdown);Animate(s,ScaleTransform.ScaleYProperty,.92,1,SlateTokens.Dropdown);
  }
  void Spin(FrameworkElement el){
  if(!Motion)return;var angle=new RotateTransform();el.RenderTransformOrigin=new Point(.5,.5);el.RenderTransform=angle;
@@ -224,7 +251,7 @@ partial class Slate {
  async void Flash(Button button,string label,bool ok){
  ResetFlash(button);button.Tag=Tuple.Create(button.Content,button.Background);
  var row=Row();Put(row,Icon(ok?"check":"x",18,ok?Green:Red),Dock.Left,label==""?0:6);if(label!="")Put(row,Txt(label,13,true));
- button.Content=row;button.Background=B(ok?"SuccessFlash":"ErrorFlash");Reveal(row,0,3,0,150);await Task.Delay(1050);
+ button.Content=row;button.Background=B(ok?"SuccessFlash":"ErrorFlash");Reveal(row,0,3,0,SlateTokens.Selection);await Task.Delay(1050);
  if(button.Content==row)ResetFlash(button);
  }
  List<string> drawnMessages=new List<string>();
@@ -262,4 +289,40 @@ partial class Slate {
  var m=PointerMenu(outputText,new Dictionary<string,Action>{{"Copy selection",()=>outputText.Copy()},{"Copy all output",()=>{string txt=string.Join("\n",Messages().Where(x=>Contains(x,query.Text)));if(txt!="")Clipboard.SetText(txt);}}});
  m.Opened+=(s,e)=>((MenuItem)m.Items[0]).IsEnabled=!outputText.Selection.IsEmpty;
  }
+}
+
+
+// ExportDesign.ps1 supplies these metrics and Theme.cs colours to Fabric.
+static class SlateTokens {
+ public const int Unit=4;
+ public const int Inset=12;
+ public const int Section=16;
+ public const int Gutter=24;
+ public const int RowHeight=32;
+ public const int HintDelay=600;
+ public const int Hover=135;
+ public const int Press=80;
+ public const int Selection=180;
+ public const int Tooltip=150;
+ public const int Backdrop=400;
+ public const int Toggle=150;
+ public const int Dropdown=180;
+ public const int Navigation=180;
+ public const int Window=250;
+ public const int PanelRadius=12;
+ public const int ControlRadius=7;
+ public const int MenuRadius=10;
+ public const int Gap=8;
+ public const int IconStroke=2;
+ public const int IconSize=16;
+ public const int SwitchWidth=36;
+ public const int SwitchHeight=20;
+ public const int Knob=14;
+ public const int Heading=24;
+ public const int Body=13;
+ public const int Caption=12;
+ public const int MenuRow=31;
+ public const int MenuWidth=176;
+ public const int LayoutWidth=32;
+ public const int LayoutHeight=32;
 }

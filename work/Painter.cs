@@ -114,11 +114,12 @@ partial class Slate {
   }
   TextBlock zoomText,coords;
   int[] composite;
-  static Brush Checks(){
+  Brush CanvasBrush(){return host.opt.canvasStyle==1?Brushes.White:Checks(host.opt.canvasStyle==2);}
+  static Brush Checks(bool white=false){
    var group=new DrawingGroup();
    using(var d=group.Open()){
-    d.DrawRectangle(B("26262D"),null,new Rect(0,0,16,16));
-    d.DrawRectangle(B("303038"),null,new Rect(0,0,8,8));d.DrawRectangle(B("303038"),null,new Rect(8,8,8,8));
+    d.DrawRectangle(B(white?"FFFFFF":"26262D"),null,new Rect(0,0,16,16));
+    d.DrawRectangle(B(white?"D4D4D4":"303038"),null,new Rect(0,0,8,8));d.DrawRectangle(B(white?"D4D4D4":"303038"),null,new Rect(8,8,8,8));
    }
    return new DrawingBrush(group){ViewportUnits=BrushMappingMode.Absolute,Viewport=new Rect(0,0,16,16),TileMode=TileMode.Tile};
   }
@@ -138,7 +139,7 @@ partial class Slate {
   }
   void Stage(Panel panel){
    stage=Put(panel,new Canvas{Background=Lattice(14,true),ClipToBounds=true,Focusable=true,Cursor=Cursors.Cross});
-   paper=Put(stage,new Grid{Background=Checks(),IsHitTestVisible=false});
+   showGrid=host.opt.canvasStyle!=1;paper=Put(stage,new Grid{Background=CanvasBrush(),IsHitTestVisible=false});
    art=Put(paper,new Image{Stretch=Stretch.Fill});
    RenderOptions.SetBitmapScalingMode(art,BitmapScalingMode.NearestNeighbor);
    pixelGrid=Put(paper,new Border());

@@ -105,21 +105,12 @@ partial class Slate {
  async Task GitWork(Func<Task> operation,bool history){
   if(gitBusy)return;
   gitBusy=true;gitPreview++;dockRead++;
-  var progress=overlay!=null;
+  var task=Announce("Source control",operation==null?"Reading repository…":"Updating repository…",NoticeState.Working);
   if(overlay==null){
-   var wait=new StackPanel();var row=Put(wait,Row());
-   var mark=Put(row,Icon("loader-circle",18,Sun),Dock.Left,10);Spin(mark);Put(row,Txt("Reading repository…"));
-   Layer(wait,238);
+   Layer(new StackPanel(),64);
+   overlay.Child.Visibility=Visibility.Hidden;
   }
   var current=overlay;current.Child.IsEnabled=false;
-  Border busy=null;
-  if(progress){
-   var row=Row();var mark=Put(row,Icon("loader-circle",18,Sun),Dock.Left,10);
-   Spin(mark);Put(row,Txt("Updating repository…",13));
-   busy=Put(surface,Box(row,14,"Dialog",10));busy.HorizontalAlignment=HorizontalAlignment.Center;
-   busy.VerticalAlignment=VerticalAlignment.Center;Panel.SetZIndex(busy,160);
-   current.Child.Opacity=.62;Reveal(busy,0,3,0,120);
-  }
   string error=null;
   try{
    if(operation!=null)await operation();
@@ -129,7 +120,7 @@ partial class Slate {
    var log=history?await Task.Run(()=>repo.History()):null;
    gitProject=P;gitStatus=info;gitLog=log;
   }catch(Exception ex){error=ex.GetBaseException().Message;}
-  finally{gitBusy=false;current.Child.IsEnabled=true;current.Child.Opacity=1;if(busy!=null)surface.Children.Remove(busy);}
+  finally{gitBusy=false;current.Child.IsEnabled=true;current.Child.Opacity=1;task.Dismiss();}
   if(overlay!=current)return;
   if(error!=null){
    if(testing)throw new Exception(error);

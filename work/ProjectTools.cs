@@ -35,6 +35,6 @@ partial class Slate {
   var d=new Microsoft.Win32.SaveFileDialog{Title="Export project",Filter="ZIP archive|*.zip",FileName=string.Concat(P.Name.Split(Path.GetInvalidFileNameChars()))+".zip"};
   if(d.ShowDialog(this)!=true)return;
   try{using(var m=new MemoryStream()){WriteArchive(P,m);File.WriteAllBytes(d.FileName,m.ToArray());}Log("Exported "+P.Files.Count+" files");Notify("Project exported");}
-  catch(Exception ex){Notify(ex.Message);}
+  catch(Exception ex){Announce("Editor",ex.Message,NoticeState.Error);}
  }
 }

@@ -1,5 +1,7 @@
 # Slate Launcher
 
+[Download Slate 0.1.1 for Windows x64](https://github.com/dekyuii/Slate-Launcher/releases/download/v0.1.1/Slate-0.1.1-Windows-x64.zip) · [Release notes](https://github.com/dekyuii/Slate-Launcher/releases/tag/v0.1.1) · [In-game client](work/SlateClient/README.md)
+
 **Launch Minecraft Java Edition, manage mods and paint resource packs in one Windows workspace.**
 
 [CurseForge integration](docs/CURSEFORGE.md) · [Build from source](docs/BUILD.md) · [Roadmap](ROADMAP.md) · [User guide](work/Slate-Guide.md)
@@ -12,11 +14,13 @@ Slate keeps each Minecraft version in its own instance. Pick a release, browse c
 
 ![Modrinth texture results with resolution filters, creator attribution and the provider switch](docs/images/textures.png)
 
+Ctrl-click to select multiple items. Right-click an item or selection to see available actions. Expand the confirmation to review the files before installing or removing them.
+
 Switch between a visual grid and a compact list. Filter textures by resolution, browse shaders by style, or check a mod’s release history and supported environments before installing it.
 
 | Content | Modrinth workflow |
 | --- | --- |
-| Mods | Review the Fabric dependency plan, install, then enable or disable individual files. |
+| Mods | Review shared Fabric dependencies, install a selection or remove files with Undo. |
 | Textures | Install a resource pack in the selected instance and enable it in Minecraft. |
 | Shaders | Install a shader ZIP and select it in a compatible shader loader. |
 | Data packs | Download a ZIP and choose the world that receives it. |

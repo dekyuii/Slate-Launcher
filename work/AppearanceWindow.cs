@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Collections.Generic;
@@ -81,13 +81,13 @@ partial class Slate {
    return new Border{Child=inner,Background=B(fill),CornerRadius=new CornerRadius(radius),BorderThickness=new Thickness(edge==null?0:1),BorderBrush=edge==null?null:B(edge)};
   }
   static Button Chip(object label,Action act,string help,string bg="00000000",double width=double.NaN,double height=32){
-   var b=new Button{Content=label,FontFamily=Sans,FontSize=13,Foreground=B(Fg),Background=B(bg),Height=height,Width=width,Padding=new Thickness(10,0,10,0),Cursor=Cursors.Hand,Template=chipStyle,HorizontalContentAlignment=HorizontalAlignment.Center};
+   var b=new UI.MotionButton{Content=label,FontFamily=Sans,FontSize=13,Foreground=B(Fg),Background=B(bg),Height=height,Width=width,Padding=new Thickness(10,0,10,0),Cursor=Cursors.Hand,Template=chipStyle,HorizontalContentAlignment=HorizontalAlignment.Center};
    AutomationProperties.SetName(b,help);if(!(label is string))b.ToolTip=help;
    b.Click+=(s,e)=>act();return b;
   }
-  static readonly ControlTemplate chipStyle=(ControlTemplate)XamlReader.Parse(@"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Button'>
-   <Border Background='{TemplateBinding Background}' CornerRadius='7' Padding='{TemplateBinding Padding}'><ContentPresenter HorizontalAlignment='{TemplateBinding HorizontalContentAlignment}' VerticalAlignment='Center'/></Border>
-   <ControlTemplate.Triggers><Trigger Property='IsPressed' Value='True'><Setter Property='Opacity' Value='.7'/></Trigger>
+  static readonly ControlTemplate chipStyle=(ControlTemplate)XamlReader.Parse(@"<ControlTemplate xmlns:ui='clr-namespace:UI;assembly=Slate' xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Button'>
+   <Grid><Border Background='{Binding Face,RelativeSource={RelativeSource TemplatedParent}}' CornerRadius='7' Padding='{TemplateBinding Padding}'><ContentPresenter HorizontalAlignment='{TemplateBinding HorizontalContentAlignment}' VerticalAlignment='Center'/></Border><ui:Feedback/></Grid>
+   <ControlTemplate.Triggers>
    <Trigger Property='IsEnabled' Value='False'><Setter Property='Opacity' Value='.45'/></Trigger></ControlTemplate.Triggers></ControlTemplate>");
   Button Symbol(string name,string tip,Action act,int size=16){
    var b=Chip(host.Icon(name,size,"Icon"),act,tip,"00000000",32);b.Padding=new Thickness(0);return b;
@@ -140,10 +140,10 @@ partial class Slate {
    TitleBar(body);BottomBar(body);
    var navigation=new DockPanel{Width=164};
    Put(body,navigationPane,Dock.Left);navigationPane.Child=navigation;
-   navigationPane.Padding=new Thickness(10,12,10,10);Navigation(navigation);
+   navigationPane.Padding=new Thickness(12);Navigation(navigation);
    var column=Put(body,new DockPanel{Width=266},Dock.Right);
-   Put(column,samplePane,Dock.Bottom);samplePane.Padding=new Thickness(14,12,14,12);
-   picker.Content=inspector;pickerPane.Child=picker;pickerPane.Padding=new Thickness(14,10,14,12);Put(column,pickerPane);
+   Put(column,samplePane,Dock.Bottom);samplePane.Padding=new Thickness(12);
+   picker.Content=inspector;pickerPane.Child=picker;pickerPane.Padding=new Thickness(12);Put(column,pickerPane);
    var mid=new DockPanel();Put(body,listPane);listPane.Child=mid;listPane.Padding=new Thickness(10,10,10,10);
    var heading=Put(mid,new DockPanel{Margin=new Thickness(8,0,0,10)},Dock.Top);
    Put(heading,Symbol("restore","Reset section",ResetSection),Dock.Right);
@@ -233,7 +233,7 @@ partial class Slate {
     if(!seen.Add(item.Key))continue;
     var line=new DockPanel();
     var mark=Put(line,Frame(null,Raised,5,"ButtonLine"),Dock.Left,10);mark.Width=mark.Height=19;mark.VerticalAlignment=VerticalAlignment.Center;
-    if(item.Metric)mark.Child=host.Icon("expand",12,Hint);
+    if(item.Metric)mark.Child=host.Icon(item.Key=="FilledIcons"?"layers":"expand",12,Hint);
     var val=Put(line,L("",12,Hint),Dock.Right);val.FontFamily=host.Mono;val.Margin=new Thickness(5,0,0,0);
     Put(line,L(item.Name,13));
     Button row=null;row=Put(choices,Chip(line,()=>Pick(item),item.Name,"00000000",double.NaN,38));
@@ -252,7 +252,7 @@ partial class Slate {
    foreach(var kv in rows){
     Tone t=kv.Value;var line=(DockPanel)kv.Key.Content;
     var val=(TextBlock)line.Children[1];bool custom=draft.Colors.ContainsKey(t.Key)||draft.Sizes.ContainsKey(t.Key)||draft.Styles.ContainsKey(t.Key);
-    val.Text=t.Metric?SizeValue(t)+" px":"#"+Palette.Hex(t.Key);
+    val.Text=t.Key=="FilledIcons"?(SizeValue(t)==1?"Filled":"Outline"):t.Metric?SizeValue(t)+" px":"#"+Palette.Hex(t.Key);
     val.Foreground=B(custom?Sun:Hint);
     if(!t.Metric)((Border)line.Children[0]).Background=B(t.Key);
     kv.Key.Background=B(t==current?"TreePick":"00000000");
@@ -277,7 +277,7 @@ partial class Slate {
     }
    }
    relation=Put(info,L("",12,Hint));
-   if(item.Metric)SizePanel();else ColorPanel();
+   if(item.Key=="FilledIcons")IconPanel();else if(item.Metric)SizePanel();else ColorPanel();
    UpdateState();SampleCard();
   }
   void UpdateState(){
@@ -326,6 +326,12 @@ partial class Slate {
    }catch(Exception){message.Text="Could not save icon";}
   }
   void SampleCard(){
+   if(current.Key=="FilledIcons"){
+    var icons=new UniformGrid{Columns=5,Rows=2};
+    foreach(string glyph in new[]{"home","box","paint-brush","square-terminal","settings","folder","file-image","layers","save","trash-2"})
+     Put(icons,host.Icon(glyph,20,glyph=="trash-2"?Red:null));
+    samplePane.Child=icons;return;
+   }
    if(current.Group==LogoGroup){
     var body=new DockPanel{Height=80,VerticalAlignment=VerticalAlignment.Center};
     Put(body,new Image{Source=Brand.Mark(true),Width=64,Height=64,VerticalAlignment=VerticalAlignment.Center},Dock.Left,16);
@@ -373,6 +379,7 @@ partial class Slate {
    return Put(panel,new Border{HorizontalAlignment=HorizontalAlignment.Left,Width=7,Height=12,CornerRadius=new CornerRadius(3),Background=B("36272A34"),BorderBrush=Brushes.White,BorderThickness=new Thickness(2),IsHitTestVisible=false});
   }
   void Drag(Grid track,Action<double,double> set){
+   track.SetValue(TrackProperty,true);
    Action<MouseEventArgs> move=e=>{
     Point p=e.GetPosition(track);
     set(Math.Min(1,Math.Max(0,p.X/track.ActualWidth)),Math.Min(1,Math.Max(0,p.Y/track.ActualHeight)));
@@ -451,6 +458,23 @@ partial class Slate {
    if(current.Group=="Syntax"||current.Group=="Source control")host.RefreshTextPaint();
    if(current.Key=="FoldFocus"||current.Key=="FoldMarker"||current.Key=="Sun")host.ApplyFolds();
    RedrawRows();RenderValue(typing);UpdateState();
+  }
+  void IconPanel(){
+   foreach(bool fill in new[]{false,true}){
+    int value=fill?1:0;
+    bool active=SizeValue(current)==value;
+    string label=fill?"Filled":"Outline";
+    var row=new DockPanel();
+    var examples=Put(row,Row(),Dock.Right);
+    foreach(string glyph in new[]{"home","box","settings"})
+     Put(examples,host.Icon(glyph,18,active?Accent:Hint,fill),Dock.Left,8);
+    Put(row,L(label,14,active?Accent:Fg,true));
+    var option=Put(inspector,Chip(row,()=>{if(!active)Adjust(current,value-SizeValue(current));},label,active?"Active":"Raised",double.NaN,46));
+    option.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+    option.Margin=new Thickness(0,0,0,8);option.ToolTip=null;
+   }
+   var hint=Put(inspector,L("Uses your icon colours. Fine details stay visible as cutouts or lines.",12,Hint));
+   hint.TextWrapping=TextWrapping.Wrap;hint.Margin=new Thickness(0,4,0,8);
   }
   void SizePanel(){
    var nav=Put(inspector,new DockPanel());var t=current;

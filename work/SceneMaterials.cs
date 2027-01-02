@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -133,7 +133,7 @@ partial class Slate {
     if(live!=null)try{RefreshSubject();}catch(Exception e){PreviewFailure(e);}
    }));
   }
-  void PreviewFailure(Exception ex){CloseScene();Note("Preview unavailable. "+ex.Message);}
+  void PreviewFailure(Exception ex){CloseScene();Note("Preview unavailable. "+ex.Message,true);}
   readonly Model3DGroup sunlight=new Model3DGroup();
   void AttachScene(Viewport3D viewport,SceneData data){
    viewport.Children.Clear();

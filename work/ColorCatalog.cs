@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -129,6 +129,7 @@ file-md|Markdown|B3A2FF
 file-text|Plain text|BCC8DC
 file-data|CSV and TSV|79E7AD
 file-git|Git files|FF9578
+file-jar|Java archives|=Icon
 file-image|Images|86E894
 file-style|Stylesheets|F9A0EB
 file-markup|HTML|FF9966
@@ -142,6 +143,7 @@ file-mdLabel|Markdown|=FileLabel
 file-textLabel|Plain text|=FileLabel
 file-dataLabel|CSV and TSV|=FileLabel
 file-gitLabel|Git files|=FileLabel
+file-jarLabel|Java archives|=FileLabel
 file-imageLabel|Images|=FileLabel
 file-styleLabel|Stylesheets|=FileLabel
 file-markupLabel|HTML|=FileLabel
@@ -184,6 +186,7 @@ Danger|Destructive action|BD3B5F
 DangerText|Destructive action text|FFFFFF
 DangerLine|Destructive action outline|CA697E
 [Icons]
+FilledIcons|Icon style|0,1,0
 Icon|Default icons|FFFFFF
 ToolInk|Toolbar icons
 NavFiles|Explorer|=ToolInk
@@ -386,6 +389,7 @@ partial class Slate {
  bool paintingTabs;
  string layoutStyle;
  void ApplyDesign(bool refresh=true,bool local=false){
+  RefreshGlyphs();
   RefreshWindowIcon();
   StylePane(frame,"HeaderFill","HeaderLine");StylePane(railFrame,"RailFill","RailLine");
   railFrame.Padding=new Thickness(9-Palette.Size("PanelWeight"));
@@ -425,6 +429,6 @@ partial class Slate {
  void ItemAppearance(string path,bool folder){OpenAppearance(path,folder);}
  void OpenAppearance(string path,bool folder){
   if(overlay!=null)CloseLayer();
-  var studio=new ThemeStudio(this,path,folder);studio.Loaded+=(s,e)=>PickerZoom((FrameworkElement)studio.Content,.965,165);studio.ShowDialog();
+  var studio=new ThemeStudio(this,path,folder);studio.Loaded+=(s,e)=>PickerZoom((FrameworkElement)studio.Content,.965,SlateTokens.Window);studio.ShowDialog();
  }
 }

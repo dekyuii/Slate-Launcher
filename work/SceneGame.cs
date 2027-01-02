@@ -1,4 +1,4 @@
-using System.Windows.Input;using System.Windows;
+﻿using System.Windows.Input;using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -42,7 +42,7 @@ partial class Slate {
     var result=await host.Work("preview");
     host.game=Process.GetProcessById(result.pid);host.WatchGame();
     return "Preview started. If needed, select Slate-Preview under Resource Packs.";
-   },"Preparing a test copy of your pack…");
+   },"Preparing a test copy of your pack…","Pack Studio");
   }
  }
 
@@ -150,7 +150,7 @@ partial class Slate {
     host.game=host.previewProcess=Process.GetProcessById(result.pid);
     var open=host.Dispatcher.BeginInvoke(new Action(()=>{if(Visible&&Connected)StartMonitor();}));
     return "Open the world Slate in Minecraft.";
-   },"Starting Fabric preview…");
+   },"Starting Fabric preview…","Pack Studio");
   }
   void StopMonitor(){
    if(heartbeat!=null){heartbeat.Stop();heartbeat.Tick-=Pump;heartbeat=null;}

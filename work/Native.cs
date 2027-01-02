@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -31,6 +31,7 @@ partial class Slate:Window {
  static bool testing;
  static string testDir;
  [STAThread] static void Main(string[] args){
+ InstallHintPolicy();
 
  launcherTest=args.Contains("--launchertest");testing=launcherTest||args.Contains("--selftest");testDir=Environment.CurrentDirectory;GitRepo.TestMode=testing;
  try{var app=new Application();app.DispatcherUnhandledException+=(s,e)=>{if(testing){File.WriteAllText("failed.txt",e.Exception.ToString());Environment.Exit(1);}MessageBox.Show(e.Exception.Message,"Slate");e.Handled=true;};var editor=new Slate();if(testing&&!launcherTest)app.Run(editor);else{app.ShutdownMode=ShutdownMode.OnMainWindowClose;app.MainWindow=editor.NewLauncher();app.Run(app.MainWindow);}}
@@ -62,7 +63,7 @@ partial class Slate:Window {
 
  void Menu(Panel parent,string name,Dictionary<string,Action> items){
  Button b=null;b=Put(parent,Btn("",name,()=>Popup(b,WithBindings(items)),name=="Tools"?60:48));}
- void HeaderSearch(DockPanel head,Border field,TextBox input,string hint,FrameworkElement outer=null,int duration=280,Action clear=null){
+ void HeaderSearch(DockPanel head,Border field,TextBox input,string hint,FrameworkElement outer=null,int duration=SlateTokens.Window,Action clear=null){
   // Keep a single layout slot so opening search never moves the list below it.
   var parent=(Panel)head.Parent;int index=parent.Children.IndexOf(head);
   var slot=new Grid{Height=Math.Max(32,field.Height),Margin=head.Margin};
@@ -91,14 +92,13 @@ partial class Slate:Window {
    editor.MaxWidth=visible?double.PositiveInfinity:34;
    editor.HorizontalAlignment=HorizontalAlignment.Right;editor.Width=slot.IsLoaded?slot.ActualWidth:double.NaN;
    editor.IsHitTestVisible=visible;head.IsHitTestVisible=!visible;KeyboardNavigation.SetTabNavigation(head,visible?KeyboardNavigationMode.None:KeyboardNavigationMode.Continue);
-   head.Opacity=visible?0:1;editor.Opacity=visible?1:0;
+   Glide(head,OpacityProperty,visible?0:1,SlateTokens.Hover);
+   Glide(editor,OpacityProperty,visible?1:0,SlateTokens.Selection);
    if(Motion&&slot.IsLoaded){
     var ease=new System.Windows.Media.Animation.QuadraticEase{EasingMode=System.Windows.Media.Animation.EasingMode.EaseInOut};
     var tween=new System.Windows.Media.Animation.DoubleAnimation(from,visible?Math.Max(34,slot.ActualWidth):34,TimeSpan.FromMilliseconds(duration)){
      EasingFunction=ease,FillBehavior=System.Windows.Media.Animation.FillBehavior.Stop};
     editor.BeginAnimation(MaxWidthProperty,tween);
-    Animate(head,OpacityProperty,visible?1:0,head.Opacity,120,visible?0:duration-120);
-    Animate(editor,OpacityProperty,visible?0:1,editor.Opacity,145,visible?0:duration-145);
    }
   };
   input.GotKeyboardFocus+=(s,e)=>show(true);
@@ -126,7 +126,7 @@ partial class Slate:Window {
    box.Cursor=open?Cursors.IBeam:Cursors.Hand;box.ToolTip=open?null:hint;
    box.BeginAnimation(MaxWidthProperty,null);box.MaxWidth=open?double.PositiveInfinity:34;
    if(Motion&&box.IsLoaded&&Math.Abs(from-to)>1){
-    var tween=new System.Windows.Media.Animation.DoubleAnimation(from,to,TimeSpan.FromMilliseconds(275)){
+    var tween=new System.Windows.Media.Animation.DoubleAnimation(from,to,TimeSpan.FromMilliseconds(SlateTokens.Window)){
      EasingFunction=new System.Windows.Media.Animation.CubicEase{EasingMode=System.Windows.Media.Animation.EasingMode.EaseOut},FillBehavior=System.Windows.Media.Animation.FillBehavior.Stop};
     box.BeginAnimation(MaxWidthProperty,tween);
    }
@@ -155,6 +155,7 @@ partial class Slate:Window {
  t.GotKeyboardFocus+=(s,e)=>box.BorderBrush=B("FocusLine");t.LostKeyboardFocus+=(s,e)=>box.BorderBrush=B("FieldLine");return t;
  }
  Slate(){
+ InstallFeedback();
  Title="Slate";FontFamily=Sans;Background=B("Canvas");Foreground=B(Ink);UseLayoutRounding=true;
  var area=SystemParameters.WorkArea;Width=Math.Min(1200,area.Width-48);Height=Math.Min(744,area.Height-40);MinWidth=Math.Min(800,area.Width);MinHeight=Math.Min(540,area.Height);
  WindowStartupLocation=WindowStartupLocation.CenterScreen;WindowStyle=WindowStyle.None;
@@ -315,7 +316,7 @@ partial class Slate:Window {
   return PaneGrip(host,edge,name,()=>edge==Dock.Bottom?console.Height:edge==Dock.Left?side.Width:(sourceOpen?gitDock:right).Width,
    (n,reset)=>ResizePane(edge,n,reset),Persist,()=>EditorStops(edge));
  }
- Border PaneGrip(DockPanel host,Dock edge,string name,Func<double> read,Action<double,bool> resize,Action commit,Func<Stops> stops){
+ Border PaneGrip(DockPanel host,Dock edge,string name,Func<double> read,Action<double,bool> resize,Action commit,Func<Stops> stops,FrameworkElement dragSpace=null){
   bool horizontal=edge==Dock.Bottom||edge==Dock.Top;
   var grip=Put(host,new Border{Background=Brushes.Transparent,Cursor=horizontal?Cursors.SizeNS:Cursors.SizeWE,
    ToolTip="Drag to snap "+name+" • Double-click to reset"},edge);
@@ -323,9 +324,9 @@ partial class Slate:Window {
   var line=new Border{Background=B(Muted),CornerRadius=new CornerRadius(1),Opacity=0,
    Width=horizontal?44:2,Height=horizontal?2:44,IsHitTestVisible=false};
   grip.Child=line;
-  grip.MouseEnter+=(s,e)=>line.Opacity=1;
-  grip.MouseLeave+=(s,e)=>{if(!grip.IsMouseCaptured)line.Opacity=0;};
-  AttachSnap(grip,host,edge,read,stops,resize,commit);
+  grip.MouseEnter+=(s,e)=>Glide(line,OpacityProperty,1,SlateTokens.Hover);
+  grip.MouseLeave+=(s,e)=>{if(!grip.IsMouseCaptured)Glide(line,OpacityProperty,0,SlateTokens.Hover);};
+  AttachSnap(grip,dragSpace??host,edge,read,stops,resize,commit);
   return grip;
  }
  void Layout(){
@@ -361,7 +362,7 @@ partial class Slate:Window {
  static int TreeHeight{get{return Palette.Size("RowHeight");}}
  void Branch(string path,List<string> files,int depth){
  bool open=fileGroup!=0||filter.Text!=""||!collapsed.Contains(path);
- var b=Put(tree,Btn("","",()=>{bool opened=!collapsed.Add(path);if(opened)collapsed.Remove(path);Tree();if(opened){int index=0;foreach(Button child in tree.Children){string file=child.ToolTip as string;if(file!=null&&file.StartsWith(path==""?"":path+"/")){Reveal(child,-6,0,Math.Min(85,index++*16),155);if(index>16)break;}}}},double.NaN,TreeHeight));
+ var b=Put(tree,Btn("","",()=>{bool opened=!collapsed.Add(path);if(opened)collapsed.Remove(path);Tree();if(opened){int index=0;foreach(Button child in tree.Children){string file=child.ToolTip as string;if(file!=null&&file.StartsWith(path==""?"":path+"/")){Reveal(child,-6,0,Math.Min(85,index++*16),SlateTokens.Selection);if(index>16)break;}}}},double.NaN,TreeHeight));
  b.Padding=new Thickness(0);var row=(StackPanel)b.Content;Put(row,Icon(open?"chevron-down":"chevron-right",DisclosureSize,"Disclosure"),Dock.Left,DisclosureGap);Put(row,Icon(open?"folder-open":"folder",TreeIconSize,ItemColor(path,true,true,open)),Dock.Left,8);var label=Put(row,Txt(path==""?P.Name.ToUpperInvariant():Path.GetFileName(path),path==""?12:13,true));label.Foreground=B(ItemColor(path,true,false));
  FadeClip.Wrap(b,path==""?P.Name:path);b.Margin=new Thickness(3+depth*TreeIndent,0,0,0);
  ItemBindings(b,path,true);if(!open)return;
@@ -414,7 +415,7 @@ partial class Slate:Window {
  foreach(var name in P.Tabs)TabButton(name,n);
  Put(tabs,Btn("plus","",NewFile,36,36,Raised,"New file"));switching=false;
  Crumbs();if(restoreScroll>=0){second.CaretOffset=Math.Min(oldCaret,second.Document.TextLength);second.ScrollToVerticalOffset(oldScroll);code.CaretOffset=Math.Min(restoreCaret,code.Text.Length);code.ScrollToVerticalOffset(restoreScroll);}
- HighlightFile();if(renderedProject!=P||renderedCount!=P.Files.Count)Settings();Status();if(expanded)Expand();code.Focus();if(changed)Reveal(code,0,4,0,155,.56);
+ HighlightFile();if(renderedProject!=P||renderedCount!=P.Files.Count)Settings();Status();if(expanded)Expand();code.Focus();if(changed)Reveal(code,0,4,0,SlateTokens.Selection,.56);
  }
  Button expandButton;
  TextBlock errorCount,warningCount;
@@ -467,7 +468,7 @@ partial class Slate:Window {
  void Expand(){if(editorMenuPanels.ToggleWindow("Console"))return;ExpandDocked();}
  void ExpandDocked(){zen=false;hideConsole=false;HideReview();expanded=!expanded;ChangeGlyph(expandButton,expanded?"shrink":"expand",18,expanded?"Restore output":"Expand output");editor.Visibility=expanded?Visibility.Collapsed:Visibility.Visible;DockPanel.SetDock(console,Dock.Bottom);Layout();Reveal(expanded?console:editor,0,6);}
  void Log(string text){var s=DateTime.Now.ToString("HH:mm:ss")+"   "+text;lists[0].Add(s);lists[2].Add(s);ShowLogs();}
- void Page(int i){bool ch=i!=page;page=i;for(int j=0;j<3;j++)pages[j].Background=Surface(i==j?"OutputTab":Clear);ShowLogs();if(ch)Reveal(outputText,0,5,0,180);outputScroll.ScrollToEnd();}
+ void Page(int i){bool ch=i!=page;page=i;for(int j=0;j<3;j++)pages[j].Background=Surface(i==j?"OutputTab":Clear);ShowLogs();if(ch)Reveal(outputText,0,5,0,SlateTokens.Selection);outputScroll.ScrollToEnd();}
  Project renderedProject;int renderedCount;
  void Settings(){if(sourceOpen&&gitProject==P)QueueDock();renderedProject=P;renderedCount=P.Files.Count;
  settings.Children.Clear();RefreshPlatform();
@@ -491,7 +492,7 @@ partial class Slate:Window {
  void Toggle(string name,bool v,Action<bool> set){
  SwitchControl(LabelRow(name),name,v,value=>{set(value);Watching();Persist();if(P.Watch)Check(false);});
  }
- 
+
  void NewFile(){AskPanel("New file in "+P.Name,DefaultPath,CreateFile,"Create",s=>Invalid(P,s.Replace((char)92,(char)47)));}
  void CreateFile(string value){string n=value.Replace('\\','/');
  if(n=="")return;

@@ -40,6 +40,23 @@ class Discovery(unittest.TestCase):
                 self.assertEqual(answer['items'][0]['link'], 'https://www.curseforge.com/minecraft/'+slate.CF_SLUGS[index]+'/sample')
                 self.assertNotIn('offline-fixture', str(answer))
 
+    def test_reuse_class_mapping(self):
+        result = {'data': [], 'pagination': {'totalCount': 0}}
+        q = dict(version='1.21.1', kind='shader', curse=True, classIds={'shaders': 33})
+        with patch.dict(os.environ, CURSEFORGE_API_KEY='offline-fixture'), patch.object(slate.requests, 'get', return_value=Mock(status_code=200, json=lambda: result)) as call:
+            self.assertIsNone(slate.search(q)['classIds'])
+            self.assertEqual(call.call_count, 1)
+            self.assertEqual(call.call_args.kwargs['params']['classId'], 33)
+
+    def test_provider_cooldowns(self):
+        for curse in (False, True):
+            for headers, expected in (({'Retry-After':'7'},7),({'X-Ratelimit-Reset':'32'},32),({},60),({'Retry-After':'bad'},60)):
+                with self.subTest(curse=curse, headers=headers), patch.dict(os.environ, CURSEFORGE_API_KEY='offline-fixture'), patch.object(slate.requests, 'get', return_value=Mock(status_code=429, headers=headers)) as call:
+                    with self.assertRaises(slate.SearchLimit) as error:
+                        slate.search(dict(version='1.21.1', kind='mod', curse=curse))
+                    self.assertEqual(error.exception.seconds, expected)
+                    self.assertEqual(call.call_count, 1)
+
     def test_missing_key(self):
         with patch.dict(os.environ, CURSEFORGE_API_KEY=''), patch.object(slate.requests, 'get') as call:
             with self.assertRaisesRegex(slate.Problem, 'key unavailable'):

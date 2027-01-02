@@ -41,3 +41,13 @@ Build the desktop first. Supply a local JDK 21, matching Java Edition client and
 The script prints the new app path under `outputs/NativeBuild-…/app`. For 1.21.7 and 1.21.8 use `BuildVersions.ps1` with that app directory and matching client JARs and mappings. For the limited 1.21.1 inventory adapter use `BuildInventory.ps1` with the app directory, matching libraries and client. Keep referenced client files in place.
 
 The validation hooks, legacy preview bridge and earlier laboratory prototypes are development tools. They do not run during the desktop build. The production inspector uses the native renderer and GPU sharing. Review [known differences](../ROADMAP.md) before relying on a preview for release decisions.
+
+## Optional in-game client
+
+The 0.1.1 Windows download includes Slate Client 0.6.1 for Fabric on Minecraft Java 1.21.6. To build it from source, put JDK 21 on PATH, set $intermediary to your local Fabric intermediary client JAR for 1.21.6 and $libraries to your Minecraft libraries directory. Run the following from the repository root after the desktop build.
+
+```powershell
+.\work\SlateClient\build.ps1 -Intermediary $intermediary -Libraries $libraries -Output "$PWD\outputs\Desktop\runtime\slate-client-1.21.6.jar"
+```
+
+See the [client guide](../work/SlateClient/README.md) for module and HUD controls. The desktop and Fabric client have separate version numbers.

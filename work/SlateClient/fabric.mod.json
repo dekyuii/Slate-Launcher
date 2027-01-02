@@ -1,0 +1,1 @@
+{"schemaVersion":1,"id":"slate_client","version":"0.6.1","name":"Slate Client","environment":"client","mixins":["slate-client.mixins.json"],"depends":{"fabricloader":">=0.16.0","minecraft":"1.21.6","java":">=21"}}

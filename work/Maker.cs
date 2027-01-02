@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -109,8 +109,19 @@ partial class Slate {
   string VersionPath(string name){
    return host.releases[version][0]<4?Regex.Replace(name,@"^(block|item)/","$1s/"):name;
   }
-  void ReadIndex(){
-   using(var zip=ZipFile.OpenRead(library)){
+  sealed class TextureIndex {
+   public string file;
+   public DateTime stamp;
+   public long length;
+   public Dictionary<string,string> files;
+   public string[] ordered;
+   public bool Matches(FileInfo f){return f.FullName==file&&f.Exists&&f.Length==length&&f.LastWriteTimeUtc==stamp;}
+  }
+  static TextureIndex prepared;
+  static bool indexing;
+  static TextureIndex BuildIndex(FileInfo file){
+   var index=new TextureIndex{file=file.FullName,stamp=file.LastWriteTimeUtc,length=file.Length};
+   using(var zip=ZipFile.OpenRead(file.FullName)){
     var map=new Dictionary<string,string>();
     foreach(var e in zip.Entries){
      if(!e.FullName.EndsWith(".png",StringComparison.Ordinal))continue;
@@ -118,8 +129,31 @@ partial class Slate {
      if(Valid(k))map[k]=e.FullName;
     }
     if(map.Count==0)throw new InvalidDataException("No usable textures.");
-    entries=map;
+    index.files=map;
+    index.ordered=map.Keys.OrderBy(Rank).ThenBy(k=>k,StringComparer.Ordinal).ToArray();
+    return index;
    }
+  }
+  public static async void PrepareIndex(Slate app){
+   if(indexing)return;
+   indexing=true;
+   try{
+    string path=Path.Combine(app.home,"textures",app.opt.version+".zip");
+    var existing=prepared;
+    var result=await System.Threading.Tasks.Task.Run(()=>{
+     var file=new FileInfo(path);
+     return !file.Exists?null:existing!=null&&existing.Matches(file)?existing:BuildIndex(file);
+    });
+    if(result!=null)prepared=result;
+   }catch(Exception e){System.Diagnostics.Debug.WriteLine(e.Message);}
+   finally{indexing=false;}
+  }
+  string[] orderedTextures=new string[0];
+  void ReadIndex(){
+   var file=new FileInfo(library);
+   if(prepared==null||!prepared.Matches(file))prepared=BuildIndex(file);
+   entries=prepared.files;
+   orderedTextures=prepared.ordered;
   }
   public async System.Threading.Tasks.Task Library(){
    if(loading||entries.Count>0)return;
@@ -136,7 +170,7 @@ partial class Slate {
    finally{loading=false;if(Visible)RefreshLibrary();}
   }
   bool Visible{get{return host.studio==this&&host.view=="Pack Studio";}}
-  void Note(string msg){if(Visible)host.StatusNote(msg);}
+  void Note(string msg,bool error=false){if(Visible)host.StudioMessage(msg,error);}
   static BitmapSource Art(int w,int h,int[] pixels){
    var image=BitmapSource.Create(w,h,96,96,PixelFormats.Bgra32,null,pixels,w*4);image.Freeze();return image;
   }
@@ -227,16 +261,41 @@ partial class Slate {
     SaveState("Saved");
     if(Visible&&countLabel!=null){UpdateCount();if(update&&mine)RefreshLibrary();}
     return true;
-   }catch(Exception ex){Note("Could not save this draft. "+ex.Message);SaveState("Save failed");return false;}
+   }catch(Exception ex){Note("Could not save this draft. "+ex.Message,true);SaveState("Save failed");return false;}
   }
   public byte[] PackBytes(){
    if(!Flush())throw new IOException("Could not save your changes.");
    if(draft.files.Count==0)throw new InvalidOperationException("Paint a texture or add a PNG before exporting.");
    return BuildPack();
   }
+  // Preserve custom sections, filters, overlays and formatted descriptions.
+  // Only the format range belongs to the active export target.
+  static object PackMetadata(string source,string prefix,string title,int[] format){
+   var root=new Dictionary<string,object>();
+   if(File.Exists(source))using(var zip=ZipFile.OpenRead(source)){
+    var entry=zip.GetEntry((prefix??"")+"pack.mcmeta");
+    if(entry!=null){
+     if(entry.Length>1048576)throw new InvalidDataException("pack.mcmeta exceeds 1 MB.");
+     try{
+      using(var reader=new StreamReader(entry.Open()))
+       root=Runner.Json().Deserialize<Dictionary<string,object>>(reader.ReadToEnd());
+     }catch(Exception ex){throw new InvalidDataException("Cannot read the original pack.mcmeta. "+ex.Message);}
+     if(root==null)throw new InvalidDataException("Expected an object in pack.mcmeta.");
+    }
+   }
+   object data;
+   var pack=root.TryGetValue("pack",out data)?data as Dictionary<string,object>:new Dictionary<string,object>();
+   if(pack==null)throw new InvalidDataException("Invalid pack section in pack.mcmeta.");
+   root["pack"]=pack;
+   if(!pack.ContainsKey("description"))pack["description"]=title;
+   foreach(var key in new[]{"pack_format","supported_formats","min_format","max_format"})pack.Remove(key);
+   if(format[0]>=65)pack["min_format"]=pack["max_format"]=format;
+   else pack["pack_format"]=format[0];
+   return root;
+  }
   byte[] BuildPack(){
    var format=host.releases[version];
-   object meta=format[0]>=65?(object)new{pack=new{description=draft.name,min_format=format,max_format=format}}:new{pack=new{description=draft.name,pack_format=format[0]}};
+   var meta=PackMetadata(Path.Combine(folder,"source.zip"),draft.prefix,draft.name,format);
    using(var ms=new MemoryStream()){
     using(var zip=new ZipArchive(ms,ZipArchiveMode.Create,true)){
      Write(zip,"pack.mcmeta",Encoding.UTF8.GetBytes(Runner.Json().Serialize(meta)));
@@ -269,7 +328,7 @@ partial class Slate {
     }
     byte[] data=PackBytes();Atomic(path,s=>s.Write(data,0,data.Length));
     Note(install?"Installed for "+version+". Enable it in Resource Packs.":"Exported "+draft.files.Count+" textures to "+Path.GetFileName(path));
-   }catch(Exception ex){Note(ex.Message);}
+   }catch(Exception ex){Note(ex.Message,true);}
   }
  }
 }

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using System.IO;
 using System.IO.Compression;
@@ -27,7 +27,7 @@ partial class Slate {
   static bool SafeEntry(string name){
    return name.Length>0&&name.Length<=512&&!name.StartsWith("/")&&name.IndexOfAny(new[]{'\\',':','\0'})<0&&!name.Split('/').Any(p=>p==".."||p==".");
   }
-  static string ReadPackZip(string file,string dest){
+  static string ReadPackZip(string file,string dest,Action<int,int> report=null){
    if(new FileInfo(file).Length>268435456)throw new InvalidDataException("Choose a ZIP under 256 MB.");
    string source=Path.Combine(dest,"source.zip");
    File.Copy(file,source);
@@ -38,6 +38,9 @@ partial class Slate {
     var meta=z.Entries.Where(e=>e.FullName=="pack.mcmeta"||e.FullName.EndsWith("/pack.mcmeta")).OrderBy(e=>e.FullName.Length).FirstOrDefault();
     string prefix=meta==null?"":meta.FullName.Substring(0,meta.FullName.Length-11);
     imported.prefix=prefix;
+    int count=0;
+    int total=z.Entries.Count(e=>e.FullName.StartsWith(prefix,StringComparison.Ordinal)&&System.Text.RegularExpressions.Regex.IsMatch(e.FullName.Substring(prefix.Length),@"^assets/[a-z0-9_.-]+/textures/.+\.png$"));
+    var elapsed=System.Diagnostics.Stopwatch.StartNew();
     foreach(var e in z.Entries){
      if(!e.FullName.StartsWith(prefix,StringComparison.Ordinal))continue;var match=System.Text.RegularExpressions.Regex.Match(e.FullName.Substring(prefix.Length),@"^assets/([a-z0-9_.-]+)/textures/(.+\.png)$");if(!match.Success)continue;
      string ns=match.Groups[1].Value;string k=(ns=="minecraft"?"":"ns/"+ns+"/")+match.Groups[2].Value;
@@ -52,6 +55,8 @@ partial class Slate {
      }
      string id=Guid.NewGuid().ToString("N");
      SavePicture(Path.Combine(dest,id+".paint"),p);imported.files[k]=id;
+     count++;
+     if(report!=null&&(count==1||elapsed.ElapsedMilliseconds>=100||count==total)){report(count,total);elapsed.Restart();}
     }
    }
    if(imported.files.Count==0)throw new InvalidDataException("No Java textures found in "+TextureRoot);
@@ -77,12 +82,14 @@ partial class Slate {
    if(!File.Exists(indexFile))dirty=true;
    if(!Flush())return;
    string id=Guid.NewGuid().ToString("N"),dest=PackFolder(id);
+   Bulletin task=null;
    try{
     Directory.CreateDirectory(dest);
     if(zip!=null){
-     host.StatusNote("Importing resource pack…");
-     await Task.Run(()=>ReadPackZip(zip,dest));
-     if(!Visible){host.StatusNote("Imported pack available in Packs.");return;}
+     task=host.Announce("Pack Studio","Importing resource pack…",NoticeState.Working);
+     IProgress<int[]> progress=new Progress<int[]>(p=>task.Progress("Importing textures  ·  "+p[0]+" of "+p[1],p[0],p[1]));
+     await Task.Run(()=>ReadPackZip(zip,dest,(done,total)=>progress.Report(new[]{done,total})));
+     task.Set("Imported pack available in Packs.",NoticeState.Success);if(!Visible)return;
     }else{
      var data=duplicate?Runner.Json().Deserialize<Draft>(Runner.Json().Serialize(draft)):new Draft();
      data.name=duplicate?draft.name+" copy":"Untitled pack";
@@ -94,7 +101,7 @@ partial class Slate {
      StoreText(Path.Combine(dest,"draft.json"),Runner.Json().Serialize(data));
     }
     OpenPack(id);
-   }catch(Exception ex){host.NoticeDialog(ex.Message,"Pack could not be created");}
+   }catch(Exception ex){if(task!=null)task.Set(ex.Message,NoticeState.Error);else host.NoticeDialog(ex.Message,"Pack could not be created");}
   }
   void ImportZip(){
    var pick=new Microsoft.Win32.OpenFileDialog{Filter="Java resource pack|*.zip"};

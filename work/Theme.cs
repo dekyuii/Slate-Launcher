@@ -24,7 +24,7 @@ static partial class Palette {
    Brush.BeginAnimation(SolidColorBrush.ColorProperty,null);
    Brush.Color=to;
    if(!animate||from==to)return;
-   var fade=new ColorAnimation(from,to,TimeSpan.FromMilliseconds(180)){
+   var fade=new ColorAnimation(from,to,TimeSpan.FromMilliseconds(SlateTokens.Selection)){
     FillBehavior=FillBehavior.Stop,EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}
    };
    Brush.BeginAnimation(SolidColorBrush.ColorProperty,fade);

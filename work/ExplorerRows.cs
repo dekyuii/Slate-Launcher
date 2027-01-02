@@ -25,10 +25,10 @@ partial class Slate {
  void ExplorerFilter(DockPanel parent,DockPanel top){
   filter=Search(parent,"Search files",Tree,0,"search",true);
   var line=(DockPanel)((Grid)filter.Parent).Parent;
-  var part=(Border)line.Parent;part.Height=32;part.Padding=new Thickness(8,2,3,2);part.Margin=new Thickness(0,7,0,8);
+  var part=(Border)line.Parent;part.Height=SlateTokens.RowHeight;part.Padding=new Thickness(8,0,4,0);part.Margin=new Thickness(0,8,0,8);
   typeFilter=Btn("filter","",FilterTypes,25,25,Clear,"Filter by type",14);
   DockPanel.SetDock(typeFilter,Dock.Right);line.Children.Insert(1,typeFilter);
-  top.Margin=new Thickness(0,0,0,6);HeaderSearch(top,part,filter,"Search files");
+  top.Margin=new Thickness(0,0,0,8);HeaderSearch(top,part,filter,"Search files");
  }
  void ExplorerItem(Button b,string name,int depth,bool picked){
   b.HorizontalContentAlignment=HorizontalAlignment.Stretch;
@@ -37,7 +37,7 @@ partial class Slate {
   var line=(StackPanel)b.Content;
   var label=line.Children.OfType<TextBlock>().First();label.FontSize=13;label.Foreground=B(ItemColor(name,false,false));
   var grid=new Grid{Height=TreeHeight};b.Content=grid;
-  Put(grid,new FadeClip(line,name)).Margin=new Thickness(3+depth*TreeIndent+DisclosureSize+DisclosureGap,0,5,0);
+  Put(grid,new FadeClip(line,name)).Margin=new Thickness(4+depth*TreeIndent+DisclosureSize+DisclosureGap,0,4,0);
   var mark=Put(grid,Word("",Muted,11));mark.HorizontalAlignment=HorizontalAlignment.Right;mark.Margin=new Thickness(0,0,8,0);mark.FontFamily=Mono;
   ApplyFileMark(b,name);PaintFile(b,picked);
  }
@@ -59,6 +59,6 @@ partial class Slate {
   bool visible=fileMarks.TryGetValue(path,out c);
   label.Text=visible?c.Mark:"";
   if(visible)label.Foreground=B(StatusTint(c));
-  clip.Margin=new Thickness(clip.Margin.Left,0,visible?24:5,0);
+  clip.Margin=new Thickness(clip.Margin.Left,0,visible?24:4,0);
  }
 }

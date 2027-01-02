@@ -24,7 +24,7 @@ partial class Slate {
  void ShowSource(){zen=false;
   if(!sourceOpen){
    FinishResize();
-   sourceOpen=true;Layout();Reveal(gitDock,8,0,0,165,.76);
+   sourceOpen=true;Layout();Reveal(gitDock,8,0,0,SlateTokens.Selection,.76);
   }
  }
  void HideReview(){
@@ -108,7 +108,7 @@ partial class Slate {
  Button Picker(Panel parent,string glyph,string text,double width,Action<Button> show){
   Button b=null;
   b=Put(parent,Btn("","",()=>show(b),width,32,Raised,text));
-  b.HorizontalContentAlignment=HorizontalAlignment.Stretch;b.Padding=new Thickness(9,0,7,0);
+  b.HorizontalContentAlignment=HorizontalAlignment.Stretch;b.Padding=new Thickness(8,0,8,0);
   var row=new DockPanel();b.Content=row;Put(row,Icon(glyph,15),Dock.Left,7);Put(row,Icon("chevron-down",14),Dock.Right);
   Put(row,new FadeClip(Word(text,Ink,13),text));return b;
  }
@@ -131,11 +131,23 @@ partial class Slate {
   var tick=Box(null,0,on?Accent:Clear,5);tick.Width=tick.Height=16;
   tick.BorderBrush=B(on?Accent:"TickLine");
   if(on||mixed)tick.Child=Icon(mixed?"minus":"check",13,on?"AccentInk":Sun);
+  var prior=b.Content as Border;
+  if(Motion&&prior!=null&&b.IsLoaded){
+   var before=prior.Background as SolidColorBrush;
+   var after=tick.Background as SolidColorBrush;
+   if(before!=null&&after!=null){
+    var paint=new SolidColorBrush(after.Color);tick.Background=paint;
+    var transition=UI.Feedback.Tint(before.Color,after.Color,SlateTokens.Toggle);
+    transition.Completed+=(s,e)=>tick.Background=after;
+    paint.BeginAnimation(SolidColorBrush.ColorProperty,transition);
+   }
+  }
+  if(Motion&&tick.Child!=null)Animate(tick.Child,OpacityProperty,0,1,SlateTokens.Toggle);
   b.Content=tick;
   System.Windows.Automation.AutomationProperties.SetHelpText(b,mixed?"Partly staged":on?"Checked":"Unchecked");
  }
  TextBox CommitField(Panel parent,string hint,string value,bool longForm){
-  var grid=Put(parent,new Grid{Height=longForm?58:34,Margin=new Thickness(10,0,10,0)});
+  var grid=Put(parent,new Grid{Height=longForm?60:36,Margin=new Thickness(12,0,12,0)});
   var place=Put(grid,Word(hint,Muted,13));place.IsHitTestVisible=false;
   var input=Put(grid,new TextBox{Text=value,Background=Brushes.Transparent,BorderThickness=new Thickness(0),
     Padding=new Thickness(0),Foreground=B(Ink),CaretBrush=B("Caret"),FontSize=13,
@@ -159,7 +171,7 @@ partial class Slate {
   Put(fields,Rule()).Margin=new Thickness(0);
   gitBody=CommitField(fields,"Description",parts.Length==2?parts[1]:"",true);
   Put(fields,Rule()).Margin=new Thickness(0);
-  var line=Put(fields,new DockPanel{Height=31,Margin=new Thickness(5,0,8,0)});
+  var line=Put(fields,new DockPanel{Height=32,Margin=new Thickness(4,0,8,0)});
   Button amend=null;
   Action toggleAmend=()=>{
    amendHead=amendHead==info.Head?null:info.Head;

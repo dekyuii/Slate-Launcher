@@ -77,7 +77,7 @@ partial class Slate {
    };
   }
   void SetInventory(bool show){
-   try{ShowGear(show);}catch(Exception ex){gearOpen=false;gearPanel.Visibility=Visibility.Collapsed;Note("Could not show inventory. "+ex.Message);}
+   try{ShowGear(show);}catch(Exception ex){gearOpen=false;gearPanel.Visibility=Visibility.Collapsed;Note("Could not show inventory. "+ex.Message,true);}
   }
   void ShowGear(bool show){
    gearOpen=show;

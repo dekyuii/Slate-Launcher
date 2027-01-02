@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Windows;
@@ -183,7 +183,7 @@ partial class Slate {
    using(var m=new MemoryStream()){WriteArchive(P,m);File.WriteAllBytes(d.FileName,m.ToArray());}
    Log(IsJava?"Exported Gradle sources. Extract and run gradle build to compile a JAR.":"Exported behavior pack. Open the .mcpack in Minecraft for Windows.");
    Flash(buildButton,"Exported",true);
-  }catch(Exception ex){Notify("Export failed. "+ex.Message);}
+  }catch(Exception ex){Announce("Editor","Export failed. "+ex.Message,NoticeState.Error);}
  }
  void ModGuide(){
   var box=new StackPanel();var head=Put(box,new DockPanel());

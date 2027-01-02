@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using System.Windows.Controls;
@@ -68,7 +68,7 @@ partial class Slate {
    if(pending!=saveTicket||edit!=editTicket)return;
    Sync("Saved",true);
   }catch(Exception ex){
-   if(pending==saveTicket){Sync("Unsaved",false);Notify("Autosave failed. "+ex.Message);}
+   if(pending==saveTicket){Sync("Unsaved",false);Announce("Editor","Autosave failed. "+ex.Message,NoticeState.Error);}
   }
   if(P!=project||edit!=editTicket)return;
   try{
@@ -84,7 +84,7 @@ partial class Slate {
     RefreshCounts();
     if(changed&&page==1)ShowLogs();
    }
-  }catch(Exception ex){if(check==checkTicket)Notify("Could not check files. "+ex.Message);}
+  }catch(Exception ex){if(check==checkTicket)Announce("Editor","Could not check files. "+ex.Message,NoticeState.Error);}
  }
  // Keep the tree and its scroll offset alive when only the active file changes.
  readonly Dictionary<string,Button> fileRows=new Dictionary<string,Button>();

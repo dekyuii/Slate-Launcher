@@ -56,7 +56,7 @@ partial class Slate{
    var bar=new DockPanel();
    packBar=Space(Put(shell,Card(bar,9),Dock.Top),0,gap);
    Put(bar,ButtonFor("download","Install",()=>Export(true),98,34,Accent),Dock.Right);
-   var archiveButton=Put(bar,ButtonFor("folder-open","ZIP",()=>{},84,34,Raised,"Pack and texture files"),Dock.Right,7);
+   var archiveButton=Put(bar,ButtonFor("folder-open","ZIP",()=>{},84,34,Raised,"Pack and texture files"),Dock.Right,8);
    archiveButton.Click+=(s,e)=>host.Popup(archiveButton,new[]{
     ActPair("Import ZIP…",ImportZip),ActPair("Export ZIP…",()=>Export(false)),ActPair("Manage packs…",ShelfMenu),
     ActPair("Import PNG…",Import),ActPair("Export PNG…",SavePng)});
@@ -90,7 +90,7 @@ partial class Slate{
    SizeStudio();body.SizeChanged+=(s,e)=>{if(body==studioBody)SizeStudio();};
    rail=new StackPanel();var scroll=Scroll(rail);var strip=Space(Put(center,Card(scroll,6),Dock.Left),0,0,0,gap);strip.Width=46;toolsCard=strip;
    var board=new DockPanel();canvasCard=Put(center,Card(board,0));
-   var head=Put(board,new DockPanel{Margin=new Thickness(10,8,8,6)},Dock.Top);
+   var head=Put(board,new DockPanel{Margin=new Thickness(12,8,12,8)},Dock.Top);
    Button more=null;more=Put(head,Tool("more","Texture actions",()=>Actions(more)),Dock.Right);
    Put(head,Tool("box","Native preview",BlockOpen),Dock.Right);
    compare=Put(head,Tool("paint-eye","Hold to see the vanilla texture",()=>{}),Dock.Right);
@@ -98,14 +98,14 @@ partial class Slate{
     if(!entries.ContainsKey(key))return;
     try{using(var zip=ZipFile.OpenRead(library)){
      var p=Vanilla(zip,key);art.Source=Art(p.w,p.h,p.Layer.px);titleText.Text="Vanilla · "+Human(key);
-    }}catch(Exception ex){Note(ex.Message);}
+    }}catch(Exception ex){Note(ex.Message,true);}
    };
    compare.LostMouseCapture+=(s,e)=>{Render();titleText.Text=Human(key);};
    redoButton=Put(head,Tool("redo","Redo  ·  Ctrl Y",()=>History(true)),Dock.Right);
    undoButton=Put(head,Tool("undo","Undo  ·  Ctrl Z",()=>History(false)),Dock.Right);
    AddTabs(head);
    options=Space(Put(board,Row(),Dock.Top),0,8,10,10);
-   var foot=Put(board,new DockPanel{Margin=new Thickness(10,4,8,4)},Dock.Bottom);
+   var foot=Put(board,new DockPanel{Margin=new Thickness(12,4,12,4)},Dock.Bottom);
    Put(foot,Tool("expand","Fit canvas  ·  Ctrl 0",()=>Zoom(0,new Point())),Dock.Right);
    Action<int> scale=dir=>Zoom(dir,new Point(stage.ActualWidth/2,stage.ActualHeight/2));
    Put(foot,Tool("plus","Zoom in",()=>scale(1)),Dock.Right);
@@ -128,7 +128,7 @@ partial class Slate{
     Load(name);ViewState view;if(views.TryGetValue(name,out view)){zoom=view.scale;panX=view.x;panY=view.y;selection=view.region;}
     Tabs();Schedule(false);RefreshPicture();Highlight();stage.Focus();
     Note(name+".png   ·   "+(draft.files.ContainsKey(name)?"In your pack":"Vanilla reference · Paint to add to your pack"));
-   }catch(Exception ex){Note(ex.Message);}
+   }catch(Exception ex){Note(ex.Message,true);}
   }
   void Remove(string name){
    if(!Flush()||!draft.files.ContainsKey(name)||!host.Prompt("Remove texture",name+" will be removed from this pack.","Remove","trash-2"))return;
@@ -161,6 +161,10 @@ partial class Slate{
   }
   void Tools(){
    rail.Children.Clear();options.Children.Clear();int index=0;
+   Button canvas=null;
+   canvas=Put(options,Tool("color-fan","Canvas background",()=>host.Popup(canvas,new[]{"Dark checks","White","White and grey"}.Select((n,i)=>ActPair((host.opt.canvasStyle==i?"\u2713  ":"")+n,()=>{
+    host.opt.canvasStyle=i;host.SaveLaunch();paper.Background=CanvasBrush();showGrid=i!=1;Layout();Tools();
+   })))),Dock.Right,4);
    foreach(var pair in bindings){
     string value=pair.Value;
     if(index==5||index==8)Space(Put(rail,Rule()),4,5,3,3);
@@ -176,7 +180,7 @@ partial class Slate{
     Put(options,ButtonFor("","Set end",()=>{gradientEnd=ink;Tools();},67,29,Raised,"Use current color as gradient end"),Dock.Left,4);
     Put(options,Tool("paint-oval","Radial gradient",()=>{radial=!radial;Tools();},radial));return;
    }else if(tool!="pipette"&&tool!="paint-fill"&&tool!="paint-move"&&tool!="paint-pan"){
-    var size=Put(options,host.PickButton(diameter+" px","",78,b=>host.Popup(b,new[]{1,2,3,4,5,6,8,12,16,24,32,48,64}.Select(n=>ActPair(n+" px",()=>{diameter=n;Tools();})))),Dock.Left,4);size.Height=30;
+    var size=Put(options,host.PickButton(diameter+" px","",78,b=>host.Popup(b,new[]{1,2,3,4,5,6,8,12,16,24,32,48,64}.Select(n=>ActPair((diameter==n?"\u2713  ":"")+n+" px",()=>{diameter=n;Tools();})))),Dock.Left,4);size.Height=30;
    }
    Put(options,Tool("paint-grid","Pixel grid  ·  G",()=>{showGrid=!showGrid;Tools();Layout();},showGrid),Dock.Left,4);
    Put(options,Tool("paint-mirror","Mirror strokes  ·  M",()=>{mirror=!mirror;Tools();},mirror),Dock.Left,4);
@@ -224,7 +228,7 @@ partial class Slate{
   void SavePng(){
    var dialog=new Microsoft.Win32.SaveFileDialog{Filter="PNG|*.png",FileName=key.Split('/').Last()+".png"};
    if(dialog.ShowDialog(host.launcher)!=true)return;
-   try{File.WriteAllBytes(dialog.FileName,Png(pic));Note("PNG exported.");}catch(Exception ex){Note(ex.Message);}
+   try{File.WriteAllBytes(dialog.FileName,Png(pic));Note("PNG exported.");}catch(Exception ex){Note(ex.Message,true);}
   }
   void Import(){
    var d=new Microsoft.Win32.OpenFileDialog{Filter="Textures and packs|*.png;*.zip|PNG texture|*.png|Java resource pack|*.zip"};
@@ -238,7 +242,7 @@ partial class Slate{
      if(!Ask("Replace this canvas with the "+p.w+" × "+p.h+" PNG? You can undo this change."))return;
      selection=Int32Rect.Empty;Edit(()=>pic=p);Zoom(0,new Point());
     }
-   }catch(Exception ex){Note(ex.Message);}
+   }catch(Exception ex){Note(ex.Message,true);}
   }
   void PathDialog(bool create){
    if(!Flush())return;
@@ -284,6 +288,7 @@ partial class Slate{
    return Color.FromArgb((byte)Math.Round(a*255),(byte)Math.Round((r+m)*255),(byte)Math.Round((g+m)*255),(byte)Math.Round((b+m)*255));
   }
   static void Drag(Grid track,Action<double,double> change,Action start=null,Action finish=null){
+   track.SetValue(TrackProperty,true);
    Action<MouseEventArgs> update=e=>{Point p=e.GetPosition(track);change(Math.Min(1,Math.Max(0,p.X/track.ActualWidth)),Math.Min(1,Math.Max(0,p.Y/track.ActualHeight)));};
    track.MouseLeftButtonDown+=(s,e)=>{if(start!=null)start();track.Focus();track.CaptureMouse();update(e);e.Handled=true;};
    track.MouseMove+=(s,e)=>{if(track.IsMouseCaptured)update(e);};
@@ -410,7 +415,7 @@ partial class Slate{
    ((TextBlock)((DockPanel)blendPicker.Content).Children[2]).Text=blendNames[pic.Layer.blend];
    for(int j=pic.layers.Count-1;j>=0;j--){
     int n=j;var layer=pic.layers[j];
-    var row=new DockPanel();var frame=Space(Put(layers,Box(row,3,n==pic.active?"NavPick":Clear,6)),1,1);
+    var row=new DockPanel();var frame=Space(Put(layers,Box(row,4,n==pic.active?"NavPick":Clear,6)),2,2);
     frame.BorderThickness=new Thickness(0);
     Put(row,Tool(layer.visible?"paint-eye":"paint-hidden","Toggle layer visibility",()=>Edit(()=>layer.visible=!layer.visible)),Dock.Left,4);
     var preview=Put(row,new Grid{Width=28,Height=28,Background=Checks()},Dock.Left,8);RoundPicker(preview,5);
@@ -449,6 +454,7 @@ partial class Slate{
      info.Visibility=large?Visibility.Visible:Visibility.Collapsed;
      preview.Width=preview.Height=large?40:28;
     };
+
     frame.Cursor=Cursors.Hand;
     frame.MouseLeftButtonDown+=(s,e)=>{pic.active=n;LayerList();stage.Focus();};
    }

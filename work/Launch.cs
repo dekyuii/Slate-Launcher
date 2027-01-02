@@ -17,20 +17,97 @@ using System.Text.RegularExpressions;
 partial class Slate {
  static bool launcherTest;
  Window launcher;
+ // Intent only. Never navigate, select, save, or start a renderer from hover.
+ void OnIntent(FrameworkElement target,Action prepare,int delay=110){
+  int ticket=0;
+  target.MouseLeave+=(s,e)=>ticket++;
+  target.Unloaded+=(s,e)=>ticket++;
+  target.MouseEnter+=async(s,e)=>{
+   int current=++ticket;
+   await Task.Delay(delay);
+   if(current!=ticket||!target.IsVisible||!target.IsMouseOver||Mouse.LeftButton!=MouseButtonState.Released)return;
+   try{prepare();}catch(Exception error){Debug.WriteLine(error.Message);}
+  };
+ }
+ void WarmPage(string page){
+  if(page==view)return;
+  if(page=="Editor"){
+   // Hidden participates in layout, but cannot take input or draw over the launcher.
+   surface.Visibility=Visibility.Hidden;
+  }else if(page=="Pack Studio"){
+   if(studio==null||studio.version!=opt.version)Studio.PrepareIndex(this);
+  }else if((page=="Home"||page=="Mods")&&landing==null){
+   if(!installed)WarmResults(new BrowseRequest(this));
+  }
+ }
+ sealed class BrowseRequest {
+  public readonly string kind,category,side,query,sort,key;
+  public readonly int offset,provider;
+  public BrowseRequest(Slate owner,int next=-1,bool cf=false,string filter=null){
+   bool switching=next>=0;
+   int index=switching?next:owner.section;
+   kind=kinds[index];
+   provider=(switching?cf:owner.curse)?1:0;
+   query=switching&&next!=owner.section?"":owner.queryMods;
+   offset=switching||filter!=null?0:owner.offsetMods;
+   category=switching?"":filter??owner.modCategory;
+   side=switching?"":owner.modSide;
+   sort=provider==1&&owner.modSort=="follows"?"relevance":owner.modSort;
+   key=owner.opt.version+"|"+kind+(provider==1?"|cf|":"|mr|")+offset+"|"+category+"|"+side+"|"+(query==""&&sort=="relevance"?"downloads":sort)+"|"+query;
+  }
+ }
+ DateTime nextSpeculation;
+ bool AllowPrefetch(){
+  if(busy||pendingProjects.Count+loadingMods.Count>=2||DateTime.UtcNow<nextSpeculation)return false;
+  nextSpeculation=DateTime.UtcNow.AddMilliseconds(650);return true;
+ }
+ async void WarmResults(BrowseRequest request){
+  if(request.kind=="mod"&&!FabricReady||request.provider==1&&string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CURSEFORGE_API_KEY")))return;
+  if(cached.ContainsKey(request.key)||loadingMods.ContainsKey(request.key)||DateTime.UtcNow<searchAllowed[request.provider]||!AllowPrefetch())return;
+  try{await Results(request);}catch(Exception ex){Debug.WriteLine(ex.Message);}
+ }
+ Task<Answer> Results(BrowseRequest request){
+  Task<Answer> job;
+  if(!loadingMods.TryGetValue(request.key,out job)){
+   job=SearchRemote(request);
+   if(!job.IsCompleted)loadingMods[request.key]=job;
+  }
+  return job;
+ }
+ readonly Dictionary<string,Task<ModProjectInfo>> pendingProjects=new Dictionary<string,Task<ModProjectInfo>>();
+ async void WarmProject(ModInfo mod){
+  if(string.IsNullOrEmpty(mod.id)||mod.link!=""||modCache.ContainsKey(mod.id)||pendingProjects.ContainsKey(mod.id)||!AllowPrefetch())return;
+  try{await ProjectInfoAsync(mod);}catch(Exception ex){Debug.WriteLine(ex.Message);}
+ }
+ async Task<ModProjectInfo> ProjectInfoAsync(ModInfo mod){
+  Task<ModProjectInfo> job;
+  if(pendingProjects.TryGetValue(mod.id,out job))return await job;
+  job=ReadProjectAsync(mod);
+  pendingProjects.Add(mod.id,job);
+  try{return await job;}finally{pendingProjects.Remove(mod.id);}
+ }
+ async Task<ModProjectInfo> ReadProjectAsync(ModInfo mod){
+  var p=(await Work("modproject",mod.id,mod.icon==""?"":"cached")).project;
+  if(p==null)throw new InvalidDataException("This project is unavailable.");
+  if(modCache.Count>=20)modCache.Remove(modCache.Keys.First());
+  modCache[mod.id]=p;return p;
+ }
  bool busy;
  Grid mainViews;
  Border launcherSurface;
  volatile System.Diagnostics.Process activeWorker;
- bool canceled;
- Button cancelAction;
+ volatile bool canceled;
+ bool cooperative,committing;
  void CancelRequest(){
   canceled=true;
-  try{var task=activeWorker;if(task!=null&&!task.HasExited)task.Kill();}catch(InvalidOperationException){}
+  try{var task=activeWorker;if(task!=null&&!task.HasExited)task.Kill();}
+  catch(InvalidOperationException){}
+  catch(System.ComponentModel.Win32Exception){canceled=false;StatusNote("Could not cancel the current task.",true);}
  }
  string home,view="Home",feedback="",queryMods="";
  int offsetMods;
  DockPanel launchBody;
- TextBlock activity,loginNotice;
+ TextBlock loginNotice;
  string loginMessage="",loginTint=Muted;
  bool signingIn;
  void LoginNote(string message,string tint){
@@ -39,22 +116,22 @@ partial class Slate {
  }
  Dictionary<string,int[]> releases;
  class Account {public string id="",title="";}
- class PointMark {public string Name,World,Dimension;public int X,Y,Z;}
+
  class LaunchOptions {
   public string version="1.21.1",client="",account="";
-  public bool fabric=true,fullscreen=false,overlay=true;
+  public bool fabric=true,fullscreen=false;
   public int width=1280,height=720,ram=4096;
   public Dictionary<string,float[]> previewCameras=new Dictionary<string,float[]>();
   public int[] previewLight;
-  public int lightRoom;
+  public int canvasStyle;public bool clientHud=true;public int clientMenuRevision;public int lightRoom,blockFixture,entityFixture;
   public bool linearMods=false;
-  public double nativePreviewWidth,textureWidth,inspectorWidth,colorHeight,heroHeight,workspaceWidth,folderWidth;
+  public double nativePreviewWidth,textureWidth,inspectorWidth,colorHeight,folderWidth;
   public int thumbnailSize=1;
   public List<Account> accounts=new List<Account>();
-  public List<PointMark> marks=new List<PointMark>();
+  public List<object> marks=new List<object>();
  }
- class ModInfo:Account {public string cover="",link="";public string author="",icon="",description="";public long downloads=0;}
- class Answer:Account {public string[] compatible=null;public ModProjectInfo project=null;public ModBuild[] builds=new ModBuild[0];public string media="";public string diagnostic="",progress="",error="",digest="";public int pid=0,total=0;public ModInfo[] items=new ModInfo[0];}
+ class ModInfo:Account {public string number="";internal BitmapSource decoded;internal string decodedIcon;public string cover="",link="";public string author="",icon="",description="";public long downloads=0;}
+ class Answer:Account {public long completed=0,totalBytes=0;public bool checkpoint=false,commit=false;public Dictionary<string,int> classIds=null;public int retrySeconds=0;public string[] compatible=null;public ModProjectInfo project=null;public ModBuild[] builds=new ModBuild[0];public string media="";public string diagnostic="",progress="",error="",digest="";public int pid=0,total=0;public ModInfo[] items=new ModInfo[0];}
  LaunchOptions opt;
  string RuntimeDir {get{return Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"runtime");}}
  string GameDir {get{return Path.Combine(home,"instances",opt.version);}}
@@ -72,6 +149,8 @@ partial class Slate {
   Directory.CreateDirectory(home);
   releases=Runner.Json().Deserialize<Dictionary<string,int[]>>(File.ReadAllText(Path.Combine(RuntimeDir,"releases.json")));
   opt=File.Exists(PrefFile)?Runner.Json().Deserialize<LaunchOptions>(File.ReadAllText(PrefFile)):new LaunchOptions();
+  // Previous builds persisted a disabled default even when no choice was made.
+  if(opt.clientMenuRevision<1){opt.clientHud=true;opt.clientMenuRevision=1;SaveLaunch();}
   if(BlockTest){opt.version=Environment.GetEnvironmentVariable("SLATE_TEST_VERSION")??"1.21.6";var lib=Path.Combine(Path.GetDirectoryName(data),"Minecraft","textures",opt.version+".zip");var dst=Path.Combine(home,"textures",opt.version+".zip");if(File.Exists(lib)&&!File.Exists(dst)){Directory.CreateDirectory(Path.GetDirectoryName(dst));File.Copy(lib,dst);}}if(!releases.ContainsKey(opt.version))opt.version="1.21.1";
   if(!FabricReady)opt.fabric=false;
   var area=SystemParameters.WorkArea;
@@ -80,30 +159,14 @@ partial class Slate {
   Width=Math.Min(BlockTest||Environment.GetCommandLineArgs().Contains("--studio")?1340:1072,area.Width);Height=Math.Min(BlockTest||Environment.GetCommandLineArgs().Contains("--studio")?800:708,area.Height);
   Content=null;mainViews=new Grid();surface.Visibility=Visibility.Collapsed;
   Put(mainViews,surface);launcherSurface=Put(mainViews,new UI.SmoothBorder{Background=B("Canvas")});
-  Content=mainViews;
+  Content=mainViews;AttachNotices();
   StateChanged+=(s,e)=>launcherSurface.CornerRadius=backdrop.CornerRadius;
   launcher.Loaded+=(s,e)=>{runDiagnostics=Environment.GetCommandLineArgs().Contains("--diagnose-auth");LaunchView(runDiagnostics?"Accounts":BlockTest||Environment.GetCommandLineArgs().Contains("--studio")?"Pack Studio":"Home");if(launcherTest)TestLaunch();};
   return launcher;
  }
- void ShowLauncher(){if(launcher!=null){if(!busy)feedback="";LaunchView("Home");}}
+ void ShowLauncher(){if(launcher!=null){if(!busy)feedback="";Navigate("Home");}}
  void OpenEditor(){LaunchView("Editor");}
- Border progressNotice;
- Border statusBubble;
- readonly DispatcherTimer bubbleTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(4)};
- void BubbleDone(object sender,EventArgs e){HideBubble();}
- void HideBubble(){
-  bubbleTimer.Stop();
-  if(statusBubble!=null)statusBubble.Visibility=Visibility.Collapsed;
- }
- void ShowBubble(string text){
-  if(busy||statusBubble==null||string.IsNullOrWhiteSpace(text)||text.StartsWith("Paint with left click"))return;
-  var label=Word(text,Ink,13);label.TextWrapping=TextWrapping.Wrap;
-  statusBubble.Child=label;
-  if(!statusBubble.IsVisible)PickerZoom(statusBubble,.965,165);
-  statusBubble.Visibility=Visibility.Visible;
-  bubbleTimer.Stop();bubbleTimer.Start();
- }
- void StatusNote(string s){feedback=s;if(progressNotice!=null)progressNotice.Visibility=busy?Visibility.Visible:Visibility.Collapsed;if(busy)HideBubble();else ShowBubble(s);if(activity!=null){activity.Text=s;activity.ToolTip=s;}if(signingIn)LoginNote(s,Ink);}
+
  static T Space<T>(T el,double top=0,double bottom=0,double left=0,double right=0) where T:FrameworkElement{el.Margin=new Thickness(left,top,right,bottom);return el;}
  static Border Card(UIElement body,int padding=18,string fill=Paper){
   var b=Box(body,padding,fill,Palette.Size("PanelRadius"));b.BorderThickness=new Thickness(Palette.Size("PanelWeight"));return b;
@@ -119,7 +182,311 @@ partial class Slate {
   b.HorizontalContentAlignment=HorizontalAlignment.Stretch;b.Padding=new Thickness(11,0,10,0);
   var line=new DockPanel();b.Content=line;Put(line,Icon("chevron-down",14,Muted),Dock.Right);if(glyph!="")Put(line,Icon(glyph,16),Dock.Left,8);Put(line,Txt(caption,13,true));return b;
  }
+ // Launcher navigation shares the existing button template and motion timings.
+ // The two screens share one viewport. Positions are fractions of the actual
+ // viewport so resizing, including a DPI change, keeps the same reading point.
+ sealed class Landing : Grid {
+  public readonly DockPanel home=new DockPanel(),mods=new DockPanel();
+  readonly TranslateTransform upper=new TranslateTransform(),lower=new TranslateTransform();
+  readonly Slate owner;
+  bool hasHome=true;
+  public void SetHome(bool visible){
+   hasHome=visible;
+   if(!visible&&goal<1)Go(1);
+   ArrangeSections();
+  }
+  public Action<double> Shade;
+  public static readonly DependencyProperty ProgressProperty=DependencyProperty.Register("Progress",typeof(double),typeof(Landing),
+   new PropertyMetadata(0.0,(d,e)=>((Landing)d).ArrangeSections()));
+  public double Position{get{return (double)GetValue(ProgressProperty);}}
+  readonly LinearGradientBrush feather=new LinearGradientBrush{MappingMode=BrushMappingMode.Absolute,StartPoint=new Point()};
+  double goal;
+  long last;
+  public Landing(Slate host,bool atMods){
+   feather.GradientStops.Add(new GradientStop(Colors.Transparent,0));
+   feather.GradientStops.Add(new GradientStop(Colors.Black,.03));
+   feather.GradientStops.Add(new GradientStop(Colors.Black,.97));
+   feather.GradientStops.Add(new GradientStop(Colors.Transparent,1));
+   owner=host;ClipToBounds=true;Background=Brushes.Transparent;
+   Children.Add(home);Children.Add(mods);
+   home.RenderTransform=upper;mods.RenderTransform=lower;
+   SizeChanged+=(s,e)=>ArrangeSections();
+   PreviewMouseWheel+=Wheel;
+   PreviewMouseDown+=(s,e)=>{if(goal!=Position)Hold();};
+   PreviewGotKeyboardFocus+=(s,e)=>{
+    var node=e.NewFocus as DependencyObject;
+    if(node==null||!(node is Visual))return;
+    if(mods.IsAncestorOf(node)&&Position<.5)Go(1);
+    else if(home.IsAncestorOf(node)&&Position>.5)Go(0);
+   };
+   SetValue(ProgressProperty,goal=atMods?1:0);
+  }
+  void ArrangeSections(){
+   double t=Position,span=ActualHeight+16;
+   upper.Y=-t*span;lower.Y=(1-t)*span;
+   if(t<=0||t==1)OpacityMask=null;
+   else{
+    feather.EndPoint=new Point(0,ActualHeight);
+    double fade=Math.Min(18,Math.Min(t,1-t)*span)/Math.Max(1,ActualHeight);
+    feather.GradientStops[1].Offset=fade;feather.GradientStops[2].Offset=1-fade;
+    OpacityMask=feather;
+   }
+   if(owner.landing!=this)return;
+   if(Shade!=null)Shade(t);
+   bool below=t>=.5;string section=below?"Mods":"Home";
+   owner.launchBody=below?mods:home;
+   if(owner.view==section)return;
+   owner.view=section;
+   var mark=below?owner.modsMark:owner.homeMark;
+   if(owner.navHighlight!=null)owner.Glide(owner.navHighlight,OpacityProperty,0,SlateTokens.Navigation);
+   owner.navHighlight=mark;
+   if(mark!=null)owner.Glide(mark,OpacityProperty,.18,SlateTokens.Navigation);
+  }
+  void Hold(){
+   goal=Position;SetValue(ProgressProperty,goal);BeginAnimation(ProgressProperty,null);
+  }
+  public void Go(double n){
+   n=hasHome?Math.Max(0,Math.Min(1,n)):1;
+   last=0;goal=n;owner.Glide(this,ProgressProperty,n,SlateTokens.Window);
+  }
+  void Wheel(object sender,MouseWheelEventArgs e){
+   if(e.Handled||e.Delta==0||Keyboard.Modifiers!=ModifierKeys.None||SystemParameters.WheelScrollLines==0)return;
+   bool down=e.Delta<0;
+   // Preview precedes ScrollViewer's unconditional bubbling handler. Never
+   // take a tick that its inner list can consume, even during a page glide.
+   for(var p=e.OriginalSource as DependencyObject;p!=null&&p!=this&&p is Visual;p=VisualTreeHelper.GetParent(p)){
+    var inner=p as ScrollViewer;
+    if(inner!=null&&inner.ScrollableHeight>.5&&
+      (down?inner.VerticalOffset<inner.ScrollableHeight-.5:inner.VerticalOffset>.5)){
+     if(goal!=Position)Hold();
+     return;
+    }
+   }
+   e.Handled=true;
+   Scroll(e.Delta,Stopwatch.GetTimestamp());
+  }
+  public void Scroll(int delta,long now){
+   bool fine=Math.Abs(delta)<120||delta%120!=0;
+   double here=Position;
+   bool burst=last!=0&&(now-last)<Stopwatch.Frequency*.18;
+   if(!burst||(goal-here)*delta>0)Hold();
+   last=now;
+   double page=Math.Max(1,ActualHeight+16);
+   double from=goal*page;
+   double step=fine?120:Math.Min(.20*page,Math.Max(.105*page,96));
+   double travel=-delta/120.0*step;
+   if(owner.Motion){
+    if(fine){
+     double edge=Math.Min(from,page-from);
+     travel*=1+.22*Math.Max(0,1-edge/(page*.16));
+    }else if(!burst&&(goal==0||goal==1&&delta>0))travel-=Math.Sign(delta)*page*.085;
+   }
+   double dest=Math.Max(hasHome?0:page,Math.Min(page,from+travel));
+   if(owner.Motion&&!fine){
+    if(from<page&&travel>0&&Math.Abs(dest-page)<page*.13)dest=page;
+    if(travel<0&&dest<page*.13)dest=0;
+   }
+   double next=dest/page;
+   goal=next;
+   if(fine||!owner.Motion){SetValue(ProgressProperty,next);BeginAnimation(ProgressProperty,null);}
+   else owner.Glide(this,ProgressProperty,next,burst?135:220);
+  }
+ }
+ Landing landing;
+ Border homeMark,modsMark;
+ void Navigate(string target){
+  if(landing!=null&&(target=="Home"||target=="Mods"))landing.Go(target=="Home"?0:1);
+  else if(target!=view)LaunchView(target);
+ }
+ void LandingPage(bool entering,Grid shellRoot){
+  var host=launchBody;
+  var page=landing=Put(host,new Landing(this,view=="Mods"));
+  launchBody=page.home;LaunchHome(entering&&view=="Home",shellRoot);
+  launchBody=page.mods;ModsPage();
+  launchBody=view=="Home"?page.home:page.mods;
+ }
+
+ Border navHighlight;
+ Button accountTrigger;
+ Popup accountPopup;
+ Button NavButton(DockPanel bar,string glyph,string label,Action click,string hint,double width,bool right,bool selected,double gap){
+  var b=Put(bar,Btn(glyph,label,click,width,SlateTokens.RowHeight,Clear,hint,16,"ControlText"),right?Dock.Right:Dock.Left,gap);
+  ((UI.MotionButton)b).Quiet=selected&&label!="Home"&&label!="Mods";
+  b.Padding=new Thickness(0);
+  var body=(StackPanel)b.Content;b.Content=null;
+  var grid=new Grid{Width=width,Height=SlateTokens.RowHeight};
+  if(label!="")OnIntent(b,()=>WarmPage(label),65);
+  bool sectionTab=label=="Home"||label=="Mods";
+  if(selected||sectionTab){
+   var mark=Put(grid,new Border{Background=B(Accent),Opacity=selected?.18:0,CornerRadius=new CornerRadius(8),IsHitTestVisible=false});
+   if(selected)navHighlight=mark;
+   if(label=="Home")homeMark=mark;else if(label=="Mods")modsMark=mark;
+  }
+  body.VerticalAlignment=VerticalAlignment.Center;body.HorizontalAlignment=HorizontalAlignment.Center;
+  Put(grid,body);b.Content=grid;
+
+  return b;
+ }
+ void LauncherNav(DockPanel bar,string target,Rect previous){
+  HomeMark(bar,new TitleMark(false,false));
+  NavButton(bar,"x","",launcher.Close,"Close launcher",32,true,false,0);
+  bool maximized=WindowState==WindowState.Maximized;
+  launcherMax=NavButton(bar,maximized?"restoreWindow":"square","",MaxLaunch,maximized?"Restore window":"Maximize",32,true,false,4);
+  NavButton(bar,"minus","",()=>MinimizeFrame(launcher),"Minimize",32,true,false,4);
+  accountTrigger=NavButton(bar,"","",AccountMenu,"Accounts",32,true,target=="Accounts",12);
+  accountTrigger.PreviewMouseLeftButtonDown+=(s,e)=>{if(accountPopup!=null&&accountPopup.IsOpen){accountPopup.IsOpen=false;e.Handled=true;}};
+  var face=Head(opt.accounts.Find(a=>a.id==opt.account),24);
+  Put((Grid)accountTrigger.Content,face);
+  var settingsTab=NavButton(bar,"settings","",()=>LaunchView("Settings"),"Game settings",32,true,target=="Settings",4);
+  if(target!="Settings")OnIntent(settingsTab,WarmCovers,140);
+  Button panels=null;
+  panels=NavButton(bar,"panel-right","",()=>pagePanels.Show(panels,null),"Panels",32,true,false,4);
+  foreach(var n in new[]{"Home","Mods","Pack Studio","Editor"}){
+   string glyph=n=="Home"?"home":n=="Mods"?"box":n=="Pack Studio"?"paint-brush":"square-terminal";
+   NavButton(bar,glyph,n,()=>Navigate(n),null,n=="Pack Studio"?116:80,false,n==target||target=="Mod detail"&&n=="Mods",4);
+  }
+  var mark=navHighlight;
+  if(mark!=null&&Motion){
+   mark.Loaded+=(s,e)=>{
+    if(mark!=navHighlight)return;
+    if(previous.IsEmpty){Animate(mark,OpacityProperty,0,.18,SlateTokens.Navigation);return;}
+    var now=mark.TranslatePoint(new Point(mark.ActualWidth*.5,0),launcherSurface);
+    double delta=previous.X+previous.Width*.5-now.X;
+    if(Math.Abs(delta)<.5)return;
+    var move=new TranslateTransform();var scale=new ScaleTransform();
+    mark.RenderTransformOrigin=new Point(.5,.5);
+    var group=new TransformGroup();group.Children.Add(scale);group.Children.Add(move);mark.RenderTransform=group;
+    Animate(move,TranslateTransform.XProperty,delta,0,SlateTokens.Navigation);
+    Animate(scale,ScaleTransform.ScaleXProperty,previous.Width/mark.ActualWidth,1,SlateTokens.Navigation);
+   };
+  }
+ }
+ readonly Dictionary<string,Task<BitmapSource>> skinJobs=new Dictionary<string,Task<BitmapSource>>();
+ readonly Dictionary<string,DateTime> skinExpiry=new Dictionary<string,DateTime>();
+ static byte[] SkinBytes(string url,int limit){
+  var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
+  req.Timeout=req.ReadWriteTimeout=6000;req.AllowAutoRedirect=false;req.UserAgent="Slate-Launcher/1.0";
+  using(var res=(System.Net.HttpWebResponse)req.GetResponse()){
+   if(res.StatusCode!=System.Net.HttpStatusCode.OK||res.ContentLength>limit)throw new InvalidDataException();
+   using(var stream=res.GetResponseStream())using(var output=new MemoryStream()){
+    var buf=new byte[4096];int n;
+    while((n=stream.Read(buf,0,buf.Length))>0){if(output.Length+n>limit)throw new InvalidDataException();output.Write(buf,0,n);}
+    return output.ToArray();
+   }
+  }
+ }
+ static BitmapSource SkinFace(byte[] png){
+  using(var stream=new MemoryStream(png)){
+   var frame=BitmapFrame.Create(stream,BitmapCreateOptions.DelayCreation,BitmapCacheOption.None);
+   if(frame.PixelWidth!=64||(frame.PixelHeight!=64&&frame.PixelHeight!=32))throw new InvalidDataException();
+   var skin=new FormatConvertedBitmap(frame,PixelFormats.Bgra32,null,0);
+   var face=new byte[256];var hat=new byte[256];
+   skin.CopyPixels(new Int32Rect(8,8,8,8),face,32,0);
+   skin.CopyPixels(new Int32Rect(40,8,8,8),hat,32,0);
+   // Old 64x32 skins sometimes have a fully opaque, unused overlay.
+   bool legacy=frame.PixelHeight==32&&Enumerable.Range(0,64).All(i=>hat[i*4+3]==255);
+   for(int i=0;i<256;i+=4){
+    int a=legacy?0:hat[i+3];
+    for(int j=i;j<i+3;j++)face[j]=(byte)((face[j]*(255-a)+hat[j]*a+127)/255);
+    face[i+3]=255;
+   }
+   var bmp=BitmapSource.Create(8,8,96,96,PixelFormats.Bgra32,null,face,32);bmp.Freeze();return bmp;
+  }
+ }
+ BitmapSource ResolveFace(string id){
+  string cache=Path.Combine(home,"heads",id+".png");
+  BitmapSource old=null;
+  try{
+   if(File.Exists(cache)&&new FileInfo(cache).Length<=262144){
+    old=SkinFace(File.ReadAllBytes(cache));
+    if(File.GetLastWriteTimeUtc(cache)>DateTime.UtcNow.AddMinutes(-30))return old;
+   }
+  }catch(Exception){}
+  try{
+   var json=Runner.Json();
+   var data=json.Deserialize<Dictionary<string,object>>(Encoding.UTF8.GetString(SkinBytes("https://sessionserver.mojang.com/session/minecraft/profile/"+id,65536)));
+   if(!String.Equals((string)data["id"],id,StringComparison.OrdinalIgnoreCase))return old;
+   foreach(Dictionary<string,object> prop in (System.Collections.IEnumerable)data["properties"]){
+    if((string)prop["name"]!="textures")continue;
+    string value=Encoding.UTF8.GetString(Convert.FromBase64String((string)prop["value"]));
+    var doc=json.Deserialize<Dictionary<string,object>>(value);
+    var set=(Dictionary<string,object>)doc["textures"];
+    if(!set.ContainsKey("SKIN"))return null;
+    string link=(string)((Dictionary<string,object>)set["SKIN"])["url"];
+    if(!Regex.IsMatch(link,@"^https?://textures\.minecraft\.net/texture/[a-fA-F0-9]{32,64}$"))return old;
+    var bytes=SkinBytes("https://textures.minecraft.net/texture/"+link.Substring(link.LastIndexOf('/')+1),262144);
+    var result=SkinFace(bytes);
+    try{Directory.CreateDirectory(Path.GetDirectoryName(cache));File.WriteAllBytes(cache,bytes);}catch(IOException){}catch(UnauthorizedAccessException){}
+    return result;
+   }
+  }catch(Exception){}
+  return old;
+ }
+ async void LoadFace(Border frame,Image image,string id){
+  if(id==null||!Regex.IsMatch(id,"^[A-Fa-f0-9]{32}$"))return;
+  Task<BitmapSource> job;
+  if(!skinJobs.TryGetValue(id,out job)||job.IsCompleted&&DateTime.UtcNow>=skinExpiry[id]){
+   skinExpiry[id]=DateTime.UtcNow.AddMinutes(30);
+   skinJobs[id]=job=Task.Run(()=>ResolveFace(id));
+  }
+  if(!job.IsCompleted)frame.Child=Ghost(Placeholder.Image);
+  BitmapSource result=null;
+  try{result=await job;}catch(Exception){skinJobs.Remove(id);}
+  frame.Child=image;
+  if(result!=null)image.Source=result;else skinExpiry[id]=DateTime.UtcNow.AddMinutes(1);
+ }
+ Border Head(Account account,int size){
+  // An original neutral pixel avatar for Guest and unavailable profiles.
+  var colors=new uint[]{0xff413858,0xff695a90,0xffb8a4ff,0xffebe6ff,0xff211e32};
+  var pixels="0000000001111110011111101221222122222222234224322221122222111122".Select(c=>colors[c-'0']).ToArray();
+  var image=new Image{Width=size,Height=size,SnapsToDevicePixels=true,IsHitTestVisible=false,Source=BitmapSource.Create(8,8,96,96,PixelFormats.Bgra32,null,pixels,32)};
+  RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.NearestNeighbor);
+  image.Clip=new RectangleGeometry(new Rect(0,0,size,size),4,4);
+  var face=new Border{Child=image,Width=size,Height=size};
+  if(account!=null)LoadFace(face,image,account.id);
+  return face;
+ }
+ void SwitchPlayer(Account account){
+  if(busy)return;
+  opt.account=account.id;feedback=loginMessage="";SaveLaunch();LaunchView(view);
+ }
+ async void PendingAccount(DockPanel row,Border avatar,StackPanel name){
+  Task<BitmapSource> job;
+  if(!skinJobs.TryGetValue(opt.account,out job)||job.IsCompleted)return;
+  var info=Put(row,Ghost(Placeholder.Account,34));name.Visibility=avatar.Visibility=Visibility.Collapsed;
+  try{await job;}catch(Exception){}finally{row.Children.Remove(info);name.Visibility=avatar.Visibility=Visibility.Visible;}
+ }
+ void AccountMenu(){
+  if(accountPopup!=null&&accountPopup.IsOpen){accountPopup.IsOpen=false;return;}
+  var active=opt.accounts.Find(a=>a.id==opt.account);
+  var list=new StackPanel{Width=212};
+  var frame=Card(list,6,"Menu");frame.BorderBrush=B("MenuLine");
+  var pop=accountPopup=new Popup{PlacementTarget=accountTrigger,Placement=PlacementMode.Bottom,
+   VerticalOffset=7,HorizontalOffset=-189,AllowsTransparency=true,StaysOpen=false,Child=frame};
+  var who=Put(list,new DockPanel{Margin=new Thickness(9,8,9,10)});
+  var avatar=Put(who,Head(active,30),Dock.Left,10);
+  var name=Put(who,new StackPanel());
+  if(avatar.Child is Skeleton)PendingAccount(who,avatar,name);
+  Put(name,Txt(Player,14,true));Put(name,Word(active==null?"Guest session":"Minecraft Java Edition",Muted,12));
+  var choices=new StackPanel();
+  foreach(var a in new[]{new Account{title="Guest"}}.Concat(opt.accounts)){
+   if(a.id==opt.account)continue;
+   var b=Put(choices,Btn("","",()=>{pop.IsOpen=false;SwitchPlayer(a);},212,34,Clear,"Switch to "+a.title));
+   b.IsEnabled=!busy;b.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+   var row=new DockPanel{Margin=new Thickness(10,0,10,0)};
+   Put(row,Head(a,18),Dock.Left,10);Put(row,Txt(a.title,13));b.Content=row;
+   System.Windows.Automation.AutomationProperties.SetName(b,"Switch to "+a.title);
+  }
+  if(choices.Children.Count>0)Put(list,Scroll(choices)).MaxHeight=170;
+  var manage=Put(list,Btn(active==null?"plus":"settings",active==null?"Sign in with Microsoft":"Manage accounts",()=>{pop.IsOpen=false;LaunchView("Accounts");},212,34,Clear));
+  manage.HorizontalContentAlignment=HorizontalAlignment.Left;manage.Padding=new Thickness(10,0,0,0);
+  frame.PreviewKeyDown+=(s,e)=>{if(e.Key==Key.Escape){pop.IsOpen=false;accountTrigger.Focus();e.Handled=true;}};
+  PopupMotion(pop);pop.Opened+=(s,e)=>manage.Focus();pop.IsOpen=true;
+ }
  void LaunchView(string target){
+  if(target!="Mods"&&target!="Home")libraryEntries.Clear();
+  stopArmed=false;
+  browserGeneration++;
   FinishResize();
   bool entering=target!=view||launcherSurface.Child==null;
   var floating=!entering&&pagePanels!=null?pagePanels.Positions():null;
@@ -133,7 +500,15 @@ partial class Slate {
   if(view=="Editor"&&target=="Editor")return;
   if(view=="Editor"&&gitBusy){Sync("Wait for Git to finish.",false);return;}
   if(view=="Editor"&&overlay!=null)CloseLayer();
+  browserWorkspace=null;landing=null;homeMark=modsMark=null;refreshPlay=null;
   DockWindows();
+  if(accountPopup!=null){accountPopup.IsOpen=false;accountPopup=null;}
+  Rect previous=Rect.Empty;
+  if(navHighlight!=null&&navHighlight.IsVisible)
+   previous=navHighlight.TransformToAncestor(launcherSurface).TransformBounds(new Rect(navHighlight.RenderSize));
+  navHighlight=null;
+  bool immersive=target=="Home"||target=="Mods"||target=="Mod detail";
+  if(!immersive){homeArt=null;homeArtKey=null;sceneMask=null;projectArt=null;}
   view=target;loginNotice=null;if(view!="Mod detail")chosenMod=null;
   bool editing=target=="Editor";
   Title=editing?"Slate Editor":"Slate Launcher";
@@ -144,47 +519,31 @@ partial class Slate {
   }
   var shell=new DockPanel{Margin=new Thickness(9)};
   var shellRoot=new Grid();Put(shellRoot,shell);
-  statusBubble=Put(shellRoot,Card(null,11,"Notice"));
-  statusBubble.VerticalAlignment=VerticalAlignment.Bottom;statusBubble.HorizontalAlignment=HorizontalAlignment.Center;
-  statusBubble.Margin=new Thickness(20,0,20,20);statusBubble.MaxWidth=520;statusBubble.IsHitTestVisible=false;
-  HideBubble();bubbleTimer.Tick-=BubbleDone;bubbleTimer.Tick+=BubbleDone;
   launcherSurface.Child=shellRoot;launcherSurface.CornerRadius=backdrop.CornerRadius;
   int gap=Palette.Size("PanelGap");
   var bar=new DockPanel{Background=Brushes.Transparent,LastChildFill=false};
   bar.MouseLeftButtonDown+=(s,e)=>{if(e.ClickCount==2)MaxLaunch();else launcher.DragMove();};
   var header=Put(shell,Card(bar,0,"HeaderFill"),Dock.Top);header.Margin=new Thickness(0,0,0,gap);header.Height=55;header.Padding=new Thickness(16,0,7,0);
-  pagePanels=new PanelMenu(this,header);
-  HomeMark(bar,new TitleMark());
-  Put(bar,Btn("x","",launcher.Close,34,32,Clear,"Close launcher"),Dock.Right);
-  bool maximized=WindowState==WindowState.Maximized;
-  launcherMax=Put(bar,Btn(maximized?"restoreWindow":"square","",MaxLaunch,32,32,Clear,maximized?"Restore window":"Maximize"),Dock.Right);
-  Put(bar,Btn("minus","",()=>MinimizeFrame(launcher),32,32,Clear,"Minimize"),Dock.Right);
-  Put(bar,Rule(true),Dock.Right);
-  Put(bar,Btn("person",Player,()=>LaunchView("Accounts"),118,32,view=="Accounts"?Active:Raised,"Switch accounts"),Dock.Right,4);
-  Put(bar,Btn("settings","",()=>LaunchView("Settings"),34,32,target=="Settings"?Active:Clear,"Game settings"),Dock.Right,6);
-  PanelsButton(bar,()=>pagePanels);
-  foreach(var n in new[]{"Home","Mods","Editor","Pack Studio"}){
-   string glyph=n=="Home"?"home":n=="Mods"?"box":n=="Pack Studio"?"paint-brush":"square-terminal";
-   Put(bar,Btn(glyph,n,()=>{if(n!=view)LaunchView(n);},n=="Pack Studio"?122:84,33,(n==target||target=="Mod detail"&&n=="Mods")?"NavPick":Clear,null,0,"ControlText"),Dock.Left,3);
+  if(immersive){
+   header.Background=Brushes.Transparent;
+   header.BorderThickness=new Thickness(0);
   }
-  var bottom=new DockPanel{Height=30};
-  progressNotice=Put(shellRoot,Card(bottom,8,"Notice"));
-  progressNotice.HorizontalAlignment=HorizontalAlignment.Center;progressNotice.VerticalAlignment=VerticalAlignment.Bottom;
-  progressNotice.Margin=new Thickness(16);progressNotice.MaxWidth=620;progressNotice.Visibility=busy?Visibility.Visible:Visibility.Collapsed;
-  cancelAction=Put(bottom,Btn("x","Cancel",CancelRequest,94,28,Raised),Dock.Right);
-  cancelAction.Visibility=busy?Visibility.Visible:Visibility.Collapsed;
-  Put(bottom,Icon("loader-circle",14,Sun),Dock.Left,7);
-  activity=Put(bottom,Word(feedback==""?"Slate Launcher    /    Minecraft Java Edition":feedback,Muted,12));activity.ToolTip=activity.Text;
+  pagePanels=new PanelMenu(this,header);
+  LauncherNav(bar,target,previous);
   launchBody=Put(shell,new DockPanel());
-  if(view=="Home")LaunchHome(entering);else if(view=="Mods")ModsPage();else if(view=="Mod detail")ModDetailPage();else if(view=="Accounts")AccountsPage();else if(view=="Pack Studio")StudioPage(entering);else SettingsPage();
+  if(view=="Mod detail"){
+   var lens=new ScaleTransform(1,1,.5,.5);
+   LauncherScene(shellRoot,null,lens,new ImageBrush(HomeArtwork(opt.version)){Stretch=Stretch.UniformToFill,RelativeTransform=lens});
+  }
+  if(view=="Home"||view=="Mods")LandingPage(entering,shellRoot);else if(view=="Mod detail")ModDetailPage();else if(view=="Accounts")AccountsPage();else if(view=="Pack Studio")StudioPage(entering);else SettingsPage();
   if(floating!=null&&floating.Count>0){
    var current=pagePanels;
    Dispatcher.BeginInvoke(new Action(()=>{if(pagePanels==current&&view==target)current.Restore(floating);}),System.Windows.Threading.DispatcherPriority.Loaded);
   }
   if(entering){
    if(changeHeader)Arrive(header,0,-7);
-   if(view!="Mod detail"&&view!="Home"&&view!="Pack Studio")Arrive(launchBody,0,11,10);
-   Arrive(bottom,0,5,24,155);
+   if(landing==null&&view!="Mod detail"&&view!="Pack Studio")Arrive(launchBody,0,11,10);
+
   }
  }
  void MaxLaunch(){launcher.WindowState=launcher.WindowState==WindowState.Normal?WindowState.Maximized:WindowState.Normal;}
@@ -208,6 +567,21 @@ partial class Slate {
  BitmapSource Cover(string key){
   BitmapSource img;
   if(coverCache.TryGetValue(key,out img))return img;
+  return coverCache[key]=ReadCover(key);
+ }
+ bool coversLoading;
+ async void WarmCovers(){
+  if(coversLoading)return;
+  var keys=releases.Keys.Select(UpdateKey).Distinct().Where(k=>!coverCache.ContainsKey(k)).ToArray();
+  if(keys.Length==0)return;
+  coversLoading=true;
+  try{
+   var images=await Task.Run(()=>keys.ToDictionary(k=>k,k=>ReadCover(k)));
+   foreach(var item in images)if(!coverCache.ContainsKey(item.Key))coverCache.Add(item.Key,item.Value);
+  }catch(Exception error){Debug.WriteLine(error.Message);}
+  finally{coversLoading=false;}
+ }
+ BitmapSource ReadCover(string key){
   foreach(string name in new[]{"update-"+key+".jpg","update-"+key+".png",key+".jpg",key+".png"}){
    var path=Path.Combine(RuntimeDir,"covers",name);
    if(!File.Exists(path))continue;
@@ -215,11 +589,11 @@ partial class Slate {
     using(var file=File.OpenRead(path)){
      var frame=new BitmapImage();frame.BeginInit();frame.CacheOption=BitmapCacheOption.OnLoad;
      frame.StreamSource=file;frame.DecodePixelWidth=key=="fabric"?48:360;frame.EndInit();frame.Freeze();
-     return coverCache[key]=frame;
+     return frame;
     }
    }catch(IOException){}catch(FileFormatException){}catch(NotSupportedException){}
   }
-  return coverCache[key]=null;
+  return null;
  }
  FrameworkElement ReleaseMark(string kind){
   if(kind=="Vanilla")return PlatformIcon(TargetPlatform.Java,19);
@@ -232,6 +606,7 @@ partial class Slate {
  }
  Button ReleaseButton(double width){
   var b=PickButton(opt.version,"",width,Versions);
+  OnIntent(b,WarmCovers);
   var line=(DockPanel)b.Content;
   var mark=ReleaseMark("version");mark.Margin=new Thickness(0,0,8,0);
   line.Children.Insert(1,mark);
@@ -257,7 +632,7 @@ partial class Slate {
   b.Tag=cover.Child;b.Content=tile;return b;
  }
  void PopupMotion(System.Windows.Controls.Primitives.Popup popup){
-  popup.Opened+=(s,e)=>PickerZoom((FrameworkElement)popup.Child,.965,165);
+  popup.Opened+=(s,e)=>PickerZoom((FrameworkElement)popup.Child,.965,SlateTokens.Dropdown);
  }
  void PickerZoom(FrameworkElement item,double start,int length){
   if(!Motion)return;
@@ -265,7 +640,7 @@ partial class Slate {
   item.RenderTransformOrigin=new Point(.5,.5);item.RenderTransform=scale;
   Animate(scale,ScaleTransform.ScaleXProperty,start,1,length);
   Animate(scale,ScaleTransform.ScaleYProperty,start,1,length);
-  Animate(item,OpacityProperty,.52,1,length-30);
+  Animate(item,OpacityProperty,.52,1,length);
  }
  void Versions(Button b){
   if(busy)return;
@@ -293,7 +668,7 @@ partial class Slate {
   Action commit=()=>{
    if(busy||game!=null&&!game.HasExited)return;
    pop.IsOpen=false;if(studio!=null&&!studio.Flush())return;
-   opt.version=pending;opt.fabric=FabricReady&&fabric;offsetMods=0;feedback="";SaveLaunch();LaunchView(view);Arrive(launchBody,0,7,0,180);
+   opt.version=pending;opt.fabric=FabricReady&&fabric;offsetMods=0;feedback="";SaveLaunch();LaunchView(view);Arrive(launchBody,0,7,0,SlateTokens.Selection);
   };
   Put(footer,Btn("check","Apply",commit,104,36,Accent),Dock.Right);
   var modes=Put(footer,Row(),Dock.Right,12);
@@ -323,14 +698,14 @@ partial class Slate {
   Action fill=null;
   Action<int> navigate=direction=>{
    fill();
-   Arrive(heading,12*direction,0,0,150);
-   Arrive(scroll,22*direction,0,0,185);
+   Arrive(heading,12*direction,0,0,SlateTokens.Selection);
+   Arrive(scroll,22*direction,0,0,SlateTokens.Selection);
   };
   Button selectedTile=null;
   Action<string> select=v=>{
    pending=v;refresh();var offset=scroll.VerticalOffset;
    fill();scroll.ScrollToVerticalOffset(offset);
-   if(selectedTile!=null)PickerZoom((Border)selectedTile.Tag,.55,150);
+   if(selectedTile!=null)PickerZoom((Border)selectedTile.Tag,.55,SlateTokens.Selection);
   };
   fill=()=>{
    selectedTile=null;tiles.Children.Clear();scroll.ScrollToTop();
@@ -369,7 +744,7 @@ partial class Slate {
     else if(tiles.Children.Count==1&&tiles.Children[0] is Button)((Button)tiles.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
    }
   };
-  fill();pop.Opened+=(s,e)=>{PickerZoom((FrameworkElement)pop.Child,.965,165);panel.Focus();};pop.IsOpen=true;
+  fill();pop.Opened+=(s,e)=>{PickerZoom((FrameworkElement)pop.Child,.965,SlateTokens.Dropdown);panel.Focus();};pop.IsOpen=true;
   if(launcherTest)galleryTest=pop;
  }
  Popup galleryTest;
@@ -393,61 +768,173 @@ partial class Slate {
   return Cover(key)??(BitmapSource)Horizon().ImageSource;
  }
  // Relative zoom about the cursor keeps the image covering all four edges.
- void TrackArtwork(Border hero,ScaleTransform lens){
-  double goal=1,x=.5,y=.5;
-  TimeSpan last=TimeSpan.Zero;
-  EventHandler step=null;
-  bool moving=false;
-  Action stop=()=>{
-   if(moving)CompositionTarget.Rendering-=step;
-   moving=false;last=TimeSpan.Zero;
+ // Home and the library share the same photo. Only the mask and project overlay change.
+ LinearGradientBrush sceneMask;
+ Border projectArt;
+ void FadeScene(LinearGradientBrush mask,Point start,Point end,bool animate){
+  var previousStart=mask.StartPoint;var previousEnd=mask.EndPoint;
+  mask.BeginAnimation(LinearGradientBrush.StartPointProperty,null);
+  mask.BeginAnimation(LinearGradientBrush.EndPointProperty,null);
+  mask.StartPoint=start;mask.EndPoint=end;
+  if(!animate||!Motion)return;
+  var ease=new System.Windows.Media.Animation.CubicEase{EasingMode=System.Windows.Media.Animation.EasingMode.EaseInOut};
+  Action<DependencyProperty,Point,Point> move=(property,from,to)=>{
+   if(from!=to)mask.BeginAnimation(property,new System.Windows.Media.Animation.PointAnimation(from,to,TimeSpan.FromMilliseconds(SlateTokens.Backdrop)){
+    EasingFunction=ease,FillBehavior=System.Windows.Media.Animation.FillBehavior.Stop});
   };
-  step=(s,e)=>{
-   var time=((RenderingEventArgs)e).RenderingTime;
-   double dt=last==TimeSpan.Zero?1.0/60:Math.Min(.05,(time-last).TotalSeconds);
-   last=time;
-   double blend=1-Math.Exp(-dt*12);
-   double zoom=lens.ScaleX+(goal-lens.ScaleX)*blend;
-   lens.ScaleX=lens.ScaleY=zoom;
-   lens.CenterX+=(x-lens.CenterX)*blend;lens.CenterY+=(y-lens.CenterY)*blend;
-   if(Math.Abs(zoom-goal)<.00012&&Math.Abs(x-lens.CenterX)+Math.Abs(y-lens.CenterY)<.001){
-    lens.ScaleX=lens.ScaleY=goal;lens.CenterX=x;lens.CenterY=y;stop();
+  move(LinearGradientBrush.StartPointProperty,previousStart,start);
+  move(LinearGradientBrush.EndPointProperty,previousEnd,end);
+ }
+ void ProjectLayer(Grid scene){
+  if(projectArt!=null){
+   var parent=projectArt.Parent as Panel;if(parent!=null)parent.Children.Remove(projectArt);
+   Put(scene,projectArt);
+   if(view!="Mod detail")Glide(projectArt,OpacityProperty,0,SlateTokens.Backdrop);
+  }
+  if(view=="Mod detail"){
+   if(projectArt==null){
+    projectArt=HomeLayer(scene,null);projectArt.Opacity=0;
+    // Centre the image in the exposed portion and feather it even on a quick return to Home.
+    projectArt.VerticalAlignment=VerticalAlignment.Top;projectArt.Height=282;
+    projectArt.OpacityMask=new LinearGradientBrush(Colors.Black,Colors.Transparent,90){
+     StartPoint=new Point(0,.75),EndPoint=new Point(0,1)};
    }
-  };
-  Action start=()=>{if(!moving&&hero.IsLoaded){moving=true;CompositionTarget.Rendering+=step;}};
-  hero.MouseMove+=(s,e)=>{
-   if(!Motion||!hero.IsVisible||hero.ActualWidth<1||hero.ActualHeight<1)return;
-   var p=e.GetPosition(hero);
-   x=.18+.64*Math.Max(0,Math.Min(1,p.X/hero.ActualWidth));
-   y=Math.Max(0,Math.Min(1,p.Y/hero.ActualHeight));goal=1.075;start();
-  };
-  hero.MouseLeave+=(s,e)=>{goal=1;x=y=.5;if(lens.ScaleX!=1||moving)start();};
-  hero.Unloaded+=(s,e)=>{stop();lens.ScaleX=lens.ScaleY=goal=1;lens.CenterX=lens.CenterY=x=y=.5;};
+   var layer=projectArt;
+   var selection=chosenMod;
+   scene.Loaded+=(s,e)=>ProjectBackdrop(selection,layer);
+  }
  }
- void PlayMotion(Button play){
-  var scale=new ScaleTransform(1,1);play.RenderTransform=scale;
-  Action<double> grow=value=>{
-   if(!Motion)return;
-   var tween=new System.Windows.Media.Animation.DoubleAnimation(value,TimeSpan.FromMilliseconds(165)){
-    EasingFunction=new System.Windows.Media.Animation.QuadraticEase{EasingMode=System.Windows.Media.Animation.EasingMode.EaseInOut}};
-   scale.BeginAnimation(ScaleTransform.ScaleXProperty,tween);
-   scale.BeginAnimation(ScaleTransform.ScaleYProperty,tween);
-  };
-  play.MouseEnter+=(s,e)=>grow(1.045);play.MouseLeave+=(s,e)=>grow(1);
+ async void ProjectBackdrop(ModSelection selection,Border layer){
+  if(layer==null||layer!=projectArt||selection!=chosenMod||!layer.IsLoaded)return;
+  var gallery=selection.project==null?new ModPhoto[0]:selection.project.gallery;
+  var candidates=new[]{selection.info.cover}.Concat(gallery.Select(p=>p.url)).Where(u=>!String.IsNullOrWhiteSpace(u)).Distinct().Take(3);
+  foreach(string url in candidates){
+   if(selection.artReady||!selection.requested.Add(url))continue;
+   var image=await BannerSource(layer,url,true);
+   if(layer!=projectArt||chosenMod!=selection||!layer.IsLoaded||selection.artReady)return;
+   if(image==null)continue;
+   selection.artReady=true;
+   layer.Background=new ImageBrush(image){Stretch=Stretch.UniformToFill,AlignmentY=AlignmentY.Center};
+   Glide(layer,OpacityProperty,1,SlateTokens.Backdrop);
+   return;
+  }
  }
- void GameBanner(Border hero){
+
+ Grid homeArt;
+ string homeArtKey;
+ Border HomeLayer(Panel scene,Brush brush){
+  var layer=Put(scene,new Border{Background=brush,IsHitTestVisible=false});
+  layer.SetBinding(Border.CornerRadiusProperty,new System.Windows.Data.Binding("CornerRadius"){Source=launcherSurface});
+  return layer;
+ }
+ void LauncherScene(Grid root,Border hero,ScaleTransform lens,ImageBrush image){
+  var scene=Put(root,new Grid{IsHitTestVisible=false,ClipToBounds=true});
+  Panel.SetZIndex(scene,-1);
+  // Keep an in-flight dissolve intact when Home refreshes or another version is chosen.
+  if(homeArt==null)homeArt=new Grid();
+  var parent=homeArt.Parent as Panel;
+  if(parent!=null)parent.Children.Remove(homeArt);
+  Put(scene,homeArt);
+  string key=SunsetRelease(opt.version)?"sunset":UpdateKey(opt.version);
+  bool reuse=homeArt.Children.Count>0&&homeArtKey==key;
+  bool transition=Motion&&homeArt.Children.Count>0&&!reuse;
+  homeArtKey=key;
+  var art=homeArt;
+  if(reuse){
+   var current=(ImageBrush)((Border)art.Children[art.Children.Count-1]).Background;
+   current.RelativeTransform=lens;
+  }else{
+  if(!transition)art.Children.Clear();
+  var photo=HomeLayer(art,image);
+  RenderOptions.SetBitmapScalingMode(photo,key=="sunset"?BitmapScalingMode.NearestNeighbor:BitmapScalingMode.Linear);
+  if(key=="sunset"){
+   // Keep the sun in the right third even when a tall window crops the panorama.
+   image.ViewboxUnits=BrushMappingMode.RelativeToBoundingBox;
+   photo.SizeChanged+=(s,e)=>{
+    if(photo.ActualWidth<=0||photo.ActualHeight<=0)return;
+    double span=Math.Min(1,photo.ActualWidth*image.ImageSource.Height/(photo.ActualHeight*image.ImageSource.Width));
+    image.Viewbox=new Rect(.68*(1-span),0,span,1);
+   };
+  }
+  if(transition){
+   var fade=new System.Windows.Media.Animation.DoubleAnimation(0,1,TimeSpan.FromMilliseconds(SlateTokens.Backdrop)){
+    EasingFunction=new System.Windows.Media.Animation.CubicEase{EasingMode=System.Windows.Media.Animation.EasingMode.EaseInOut},
+    FillBehavior=System.Windows.Media.Animation.FillBehavior.Stop};
+   fade.Completed+=(s,e)=>{
+    int index=art.Children.IndexOf(photo);
+    if(index>0)art.Children.RemoveRange(0,index);
+   };
+   photo.BeginAnimation(UIElement.OpacityProperty,fade);
+  }
+  }
+  ProjectLayer(scene);
+
+  var side=new LinearGradientBrush{EndPoint=new Point(1,0)};
+  side.GradientStops.Add(new GradientStop(Color.FromArgb(201,9,9,18),0));
+  side.GradientStops.Add(new GradientStop(Color.FromArgb(136,9,9,18),.30));
+  side.GradientStops.Add(new GradientStop(Color.FromArgb(0,9,9,18),.77));
+  HomeLayer(scene,side);
+  var top=new LinearGradientBrush{MappingMode=BrushMappingMode.Absolute,EndPoint=new Point(0,149)};
+  top.GradientStops.Add(new GradientStop(Color.FromArgb(213,7,7,14),0));
+  top.GradientStops.Add(new GradientStop(Color.FromArgb(155,7,7,14),.34));
+  top.GradientStops.Add(new GradientStop(Color.FromArgb(0,7,7,14),1));
+  HomeLayer(scene,top);
+  var ground=HomeLayer(scene,B("Canvas"));
+  bool continuing=sceneMask!=null;
+  if(!continuing){
+   sceneMask=new LinearGradientBrush{MappingMode=BrushMappingMode.Absolute};
+   sceneMask.GradientStops.Add(new GradientStop(Colors.Transparent,0));
+   sceneMask.GradientStops.Add(new GradientStop(Color.FromArgb(55,0,0,0),.38));
+   sceneMask.GradientStops.Add(new GradientStop(Color.FromArgb(224,0,0,0),.74));
+   sceneMask.GradientStops.Add(new GradientStop(Colors.Black,1));
+  }
+  var mask=sceneMask;
+  ground.OpacityMask=mask;
+  if(hero==null){
+   bool detail=view=="Mod detail";
+   FadeScene(mask,new Point(0,detail?4:-19),new Point(0,detail?255:229),continuing);
+   return;
+  }
+  bool firstFit=true;
+  var body=launchBody;var page=landing;
+  Action fit=()=>{
+   double edge=scene.ActualHeight-body.ActualHeight-9+(hero.Visibility==Visibility.Visible&&hero.Parent==body.Children[0]?hero.ActualHeight:0);
+   double depth=Math.Max(125,Math.Min(300,edge*.58));
+   if(page!=landing||!scene.IsLoaded||scene.ActualHeight<1)return;
+   var start=new Point(0,Math.Max(0,edge-depth));var end=new Point(0,Math.Max(122,edge+depth*.33));
+   page.Shade=t=>{
+    double mix=t*t*(3-2*t);
+    FadeScene(mask,new Point(0,start.Y+(-19-start.Y)*mix),new Point(0,end.Y+(229-end.Y)*mix),firstFit&&continuing);
+   };
+   page.Shade(page.Position);
+   firstFit=false;
+  };
+  scene.SizeChanged+=(s,e)=>fit();body.SizeChanged+=(s,e)=>fit();
+  hero.SizeChanged+=(s,e)=>fit();hero.IsVisibleChanged+=(s,e)=>fit();
+  scene.Loaded+=(s,e)=>fit();hero.Loaded+=(s,e)=>fit();
+ }
+ void GameBanner(Border hero,Grid root){
   bool dusk=SunsetRelease(opt.version);
   var lens=new ScaleTransform(1,1,.5,.5);
-  hero.Background=new ImageBrush(HomeArtwork(opt.version)){Stretch=Stretch.UniformToFill,RelativeTransform=lens};
-  RenderOptions.SetBitmapScalingMode(hero,dusk?BitmapScalingMode.NearestNeighbor:BitmapScalingMode.Linear);
-  TrackArtwork(hero,lens);
+  var image=new ImageBrush(HomeArtwork(opt.version)){Stretch=Stretch.UniformToFill,RelativeTransform=lens};
+  LauncherScene(root,hero,lens,image);
+  hero.Background=Brushes.Transparent;
   var shade=new LinearGradientBrush{EndPoint=new Point(1,0)};
   shade.GradientStops.Add(new GradientStop(Color.FromArgb(dusk?(byte)60:(byte)221,10,10,21),0));
   shade.GradientStops.Add(new GradientStop(Color.FromArgb(dusk?(byte)28:(byte)151,10,10,21),.31));
   shade.GradientStops.Add(new GradientStop(Color.FromArgb(0,10,10,21),.78));
   var layer=new Grid();hero.Child=layer;
-  Put(layer,new Border{Background=shade,CornerRadius=hero.CornerRadius,IsHitTestVisible=false});
+  var detachedShade=Put(layer,new Border{Background=shade,CornerRadius=hero.CornerRadius,IsHitTestVisible=false,Visibility=Visibility.Collapsed});
+  hero.Loaded+=(s,e)=>{
+   bool detached=Window.GetWindow(hero)!=launcher;
+   if(detached){
+    var local=image.CloneCurrentValue();local.Viewbox=new Rect(0,0,1,1);local.RelativeTransform=lens;hero.Background=local;
+   }else hero.Background=Brushes.Transparent;
+   detachedShade.Visibility=detached?Visibility.Visible:Visibility.Collapsed;
+  };
   var change=Put(layer,Btn("","",()=>Versions(null),double.NaN,double.NaN,Clear,"Change version and mod loader"));
+  OnIntent(change,WarmCovers,160);
+  ((UI.MotionButton)change).Quiet=true;
   change.ToolTip=null;change.Margin=new Thickness(0,36,0,0);
   change.HorizontalAlignment=HorizontalAlignment.Stretch;change.VerticalAlignment=VerticalAlignment.Stretch;
   // Leave the top strip available for dragging the Game panel.
@@ -460,47 +947,133 @@ partial class Slate {
   };
   var left=Put(layer,new StackPanel{VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(32,0,16,0)});
   var tag=Put(left,Row());tag.IsHitTestVisible=false;
-  Put(tag,PlatformIcon(TargetPlatform.Java,21),Dock.Left,9);
+  Put(tag,PlatformIcon(TargetPlatform.Java,20),Dock.Left,8);
   Put(tag,Txt("MINECRAFT   /   JAVA EDITION",13,true)).Foreground=B("EFECFF");
   var title=Space(Put(left,Txt(dusk?"Minecraft":UpdateTitle(UpdateKey(opt.version)),42,true)),1,15);
   title.Foreground=Brushes.White;title.IsHitTestVisible=false;
-  var loader=opt.fabric?"Fabric":"Vanilla";
-  var caption=busy?"Working…":"Play "+opt.version;
-  var play=Put(left,Btn("","",PlayGame,227,46,Accent,caption+" · "+loader));
-  play.ToolTip=null;play.HorizontalAlignment=HorizontalAlignment.Left;play.IsEnabled=!busy;
-  var body=Row();play.Content=body;
-  Put(body,Icon(busy?"loader-circle":"play",18,"AccentInk"),Dock.Left,8);
-  Put(body,Txt(caption,16,true)).Foreground=B("AccentInk");
-  Put(body,new Border{Width=1,Height=19,Margin=new Thickness(13,0,10,0),Background=B("AccentInk"),Opacity=.26});
-  Put(body,ReleaseMark(loader),Dock.Left,5);
-  Put(body,Txt(loader,13,true)).Foreground=B("AccentInk");
-  PlayMotion(play);
+  PlayControl(left);
  }
- void LaunchHome(bool entering){
+ // The glyph only subscribes to the frame clock while moving and visible.
+ enum PlayPhase { Ready, Loading, Running, Stop, Closing }
+ sealed class PlayGlyph:FrameworkElement {
+  readonly Pen pen;
+  readonly bool animate;
+  readonly Stopwatch clock=Stopwatch.StartNew();
+  readonly Point[] points=new Point[50],start=new Point[50];
+  PlayPhase phase;
+  double since;
+  bool hooked;
+  public PlayGlyph(Brush ink,bool motion){
+   Width=Height=24;animate=motion;
+   pen=new Pen(ink,2){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round,LineJoin=PenLineJoin.Round};
+   IsVisibleChanged+=(s,e)=>Listen(IsVisible);
+   Unloaded+=(s,e)=>Listen(false);
+   since=-1;Sample(0);
+  }
+  void Listen(bool on){
+   if(on==hooked)return;
+   hooked=on;
+   if(on)CompositionTarget.Rendering+=Frame;else CompositionTarget.Rendering-=Frame;
+  }
+  public void Set(PlayPhase next){
+   if(phase==next)return;
+   Array.Copy(points,start,points.Length);
+   phase=next;since=clock.Elapsed.TotalSeconds;
+   Listen(IsVisible);InvalidateVisual();
+  }
+  void Frame(object sender,EventArgs e){InvalidateVisual();}
+  static Point Mix(Point a,Point b,double t){return a+(b-a)*t;}
+  void Sample(double elapsed){
+   double t=animate?Math.Min(1,elapsed/.22):1;
+   t=1-Math.Pow(1-t,3);
+   double time=animate?elapsed:0;
+   for(int i=0;i<50;i++){
+    int half=i/25;
+    double u=(i%25)/24.0, f=(half+u)*.5;
+    Point target;
+    if(phase==PlayPhase.Running){
+     double wave=Math.Sin(f*5*Math.PI-time*9)*Math.Pow(Math.Sin(Math.PI*f),2);
+     target=new Point(1+22*f,12+wave*8);
+    }else if(phase==PlayPhase.Stop){
+     target=new Point(5+14*u,half==0?5+14*u:19-14*u);
+    }else if(phase==PlayPhase.Loading||phase==PlayPhase.Closing){
+     double angle=f*5.26+time*6.5;
+     target=new Point(12+9*Math.Cos(angle),12+9*Math.Sin(angle));
+    }else{
+     var a=new Point(21,12);var b=new Point(6,21);var c=new Point(6,3);
+     target=f<1.0/3?Mix(a,b,f*3):f<2.0/3?Mix(b,c,f*3-1):Mix(c,a,f*3-2);
+    }
+    points[i]=Mix(start[i],target,t);
+   }
+   if(t>=1&&(!animate||phase==PlayPhase.Ready||phase==PlayPhase.Stop))Listen(false);
+  }
+  protected override void OnRender(DrawingContext dc){
+   Sample(clock.Elapsed.TotalSeconds-since);
+   bool solid=phase==PlayPhase.Ready&&Palette.Size("FilledIcons")==1;
+   var shape=new StreamGeometry();
+   using(var path=shape.Open()){
+    if(solid)path.BeginFigure(points[0],true,true);
+    for(int i=solid?1:0;i<points.Length;i++){
+     if(!solid&&i%25==0)path.BeginFigure(points[i],false,false);else path.LineTo(points[i],true,true);
+    }
+   }
+   shape.Freeze();dc.DrawGeometry(solid?pen.Brush:null,pen,shape);
+  }
+ }
+ bool preparingGame,stopArmed,closingGame;
+ Action refreshPlay;
+ void UpdatePlay(){if(refreshPlay!=null)refreshPlay();}
+ void PlayControl(StackPanel left){
+  var play=Put(Put(left,Row()),Btn("","",PlayGame,272,56,Accent));
+  ((UI.MotionButton)play).VectorCorners=true;
+  play.HorizontalAlignment=HorizontalAlignment.Left;
+  var zoom=new ScaleTransform();play.RenderTransform=zoom;
+  Action<double> resize=n=>{
+   Glide(zoom,ScaleTransform.ScaleXProperty,n,SlateTokens.Hover);
+   Glide(zoom,ScaleTransform.ScaleYProperty,n,SlateTokens.Hover);
+  };
+  play.MouseEnter+=(s,e)=>resize(1.06);
+  play.MouseLeave+=(s,e)=>{resize(1);if(stopArmed){stopArmed=false;UpdatePlay();}};
+  play.LostKeyboardFocus+=(s,e)=>{if(stopArmed){stopArmed=false;UpdatePlay();}};
+  var body=Row();play.Content=body;
+  var glyph=Put(body,new PlayGlyph(B("AccentInk"),Motion),Dock.Left,12);
+  var label=Put(body,Txt("",18,true));label.Foreground=B("AccentInk");
+  var meta=Put(body,Row());
+  Put(meta,new Border{Width=1,Height=20,Margin=new Thickness(16,0,12,0),Background=B("AccentInk"),Opacity=.26});
+  string loader=opt.fabric?"Fabric":"Vanilla";
+  Put(meta,ReleaseMark(loader),Dock.Left,8);
+  Put(meta,Txt(loader,14,true)).Foreground=B("AccentInk");
+  Action update=()=>{
+   var phase=preparingGame?(canceled?PlayPhase.Closing:stopArmed?PlayPhase.Stop:PlayPhase.Loading):game==null?PlayPhase.Ready:
+    closingGame?PlayPhase.Closing:stopArmed?PlayPhase.Stop:PlayPhase.Running;
+   glyph.Set(phase);glyph.InvalidateVisual();
+   label.Text=phase==PlayPhase.Ready?"Play "+opt.version:phase==PlayPhase.Loading?"Launching…":
+    phase==PlayPhase.Closing?(preparingGame?"Canceling…":"Stopping…"):
+    phase==PlayPhase.Stop?(preparingGame?"Cancel":"Stop"):"Running";
+   meta.Visibility=phase==PlayPhase.Ready?Visibility.Visible:Visibility.Collapsed;
+   play.Background=B(phase==PlayPhase.Stop?Red:Accent);
+   play.ToolTip=phase==PlayPhase.Loading?"Show cancel control":phase==PlayPhase.Running?"Show stop control":null;
+   System.Windows.Automation.AutomationProperties.SetName(play,label.Text+(phase==PlayPhase.Ready?" "+loader:play.ToolTip==null?"":" "+play.ToolTip));
+  };
+  refreshPlay=update;
+  play.Unloaded+=(s,e)=>{if(refreshPlay==update)refreshPlay=null;};
+  play.Loaded+=(s,e)=>{refreshPlay=update;update();};
+  update();
+ }
+ void LaunchHome(bool entering,Grid root){
   var grid=Put(launchBody,new DockPanel());
-  var hero=Put(grid,new UI.SmoothBorder{BorderBrush=B("PanelLine"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(Palette.Size("PanelRadius"))},Dock.Top);
-  GameBanner(hero);
-  Action fitHero=()=>hero.Height=ClampSize(opt.heroHeight>0?opt.heroHeight:grid.ActualHeight*.46,197,grid.ActualHeight-Gap-167);
-  PaneGrip(grid,Dock.Top,"game panel",()=>hero.Height,(n,reset)=>{opt.heroHeight=reset?0:ClampSize(n,197,grid.ActualHeight-Gap-167);fitHero();},SaveLaunch,
-   ()=>new Stops(197,grid.ActualHeight*.46,grid.ActualHeight-Gap-167,36));
-  var cards=Put(grid,new DockPanel());
-  var tools=new DockPanel();var workspace=Put(cards,Card(tools),Dock.Right);
-  Action fitTools=()=>workspace.Width=ClampSize(opt.workspaceWidth>0?opt.workspaceWidth:314,256,grid.ActualWidth-Gap-365);
-  PaneGrip(cards,Dock.Right,"workspace",()=>workspace.Width,(n,reset)=>{opt.workspaceWidth=reset?0:ClampSize(n,256,grid.ActualWidth-Gap-365);fitTools();},SaveLaunch,
-   ()=>new Stops(256,314,grid.ActualWidth-Gap-365,40));
-  fitHero();fitTools();
-  var mods=new DockPanel();var modCard=Put(cards,Card(mods));
-  HomePanels(grid,hero,cards,workspace,modCard,fitHero,fitTools);
-  if(entering){Arrive(hero,0,10);Arrive(modCard,0,13,22);Arrive(workspace,9,9,35);}
-  var head=Put(mods,new DockPanel(),Dock.Top);Put(head,Btn("chevron-right","Browse",()=>LaunchView("Mods"),91,30,Raised),Dock.Right);Put(head,Txt("Popular on Modrinth",18,true));
-  var list=new StackPanel();Space(Put(mods,Scroll(list)),8);
-  FetchMods(list,true);
-  Put(tools,Txt("Workspace",18,true),Dock.Top).Height=30;
-  var links=new StackPanel();Space(Put(tools,Scroll(links)),8);
-  LaunchLink(links,"square-terminal","Code editor","Minecraft Java and Bedrock",OpenEditor,"Function");
-  LaunchLink(links,"paint-brush","Pack Studio","Paint and install textures",OpenMaker,"Folder");
-  LaunchLink(links,"settings","Game settings","Memory, display and controls",()=>LaunchView("Settings"),"Number");
-  LaunchLink(links,"folder","Game folder",opt.version+"   ·   "+(opt.fabric?"Fabric":"Vanilla"),OpenInstance,Sun);
+  var hero=Put(grid,new Border{CornerRadius=new CornerRadius(Palette.Size("PanelRadius"))},Dock.Top);
+  GameBanner(hero,root);
+  HomePanels(grid,hero);
+  if(entering)Arrive(hero,0,10);
+ }
+ Grid InteractiveSurface(double radius=8){
+  var row=new Grid{Background=Brushes.Transparent};
+  var fill=Put(row,new Border{CornerRadius=new CornerRadius(radius),Background=B(Ink),Opacity=0,IsHitTestVisible=false});
+  Panel.SetZIndex(fill,1);
+  row.MouseEnter+=(s,e)=>Glide(fill,OpacityProperty,.052,SlateTokens.Hover);
+  row.MouseLeave+=(s,e)=>Glide(fill,OpacityProperty,0,SlateTokens.Hover);
+  return row;
  }
  void LaunchLink(StackPanel list,string glyph,string title,string info,Action action,string color){
   var b=Put(list,Btn("","",action,double.NaN,54,Clear,title));b.HorizontalContentAlignment=HorizontalAlignment.Stretch;
@@ -512,46 +1085,168 @@ partial class Slate {
  }
  void OpenInstance(){Directory.CreateDirectory(GameDir);Process.Start("explorer.exe","\""+GameDir+"\"");}
 
- async Task<Answer> Work(string op,string id="",string digest="",bool front=false){
-  var request=Runner.Json().Serialize(new{action=op,root=home,opt.client,opt.account,version=op=="native"?digest:opt.version,opt.fabric,opt.ram,opt.fullscreen,opt.width,opt.height,id,digest,query=front?"":queryMods,offset=front?0:offsetMods,category=front?"":modCategory,side=front?"":modSide,sort=front?"downloads":modSort,kind=front?"mod":CurrentKind,curse=!front&&curse});
+ async Task<Answer> Work(string op,string id="",string digest="",BrowseRequest browse=null,string[] projects=null){
+  bool transfer=op=="install"||op=="packdownload";
+  bool tracked=op!="search"&&op!="textures"&&!op.StartsWith("mod")&&op!="launch";
+  var ticket=tracked?operationNotice:null;
+  if(ticket!=null)cooperative=transfer;
+  bool needsProviderKey=op=="search"&&browse!=null&&browse.provider==1;
+  var request=Runner.Json().Serialize(new{
+   action=op,interactiveTransfer=transfer,root=home,opt.client,opt.account,version=op=="native"?digest:opt.version,
+   opt.fabric,opt.clientHud,opt.ram,opt.fullscreen,opt.width,opt.height,id,digest,projects,
+   query=browse==null?queryMods:browse.query,offset=browse==null?offsetMods:browse.offset,
+   category=browse==null?modCategory:browse.category,side=browse==null?modSide:browse.side,
+   sort=browse==null?modSort:browse.sort,kind=browse==null?CurrentKind:browse.kind,
+   curse=browse==null?curse:browse.provider==1,
+   classIds=needsProviderKey&&DateTime.UtcNow<classExpiry?classIds:null});
   return await Task.Run(()=>{
    var psi=new ProcessStartInfo(Path.Combine(RuntimeDir,"python.exe"),"-B -I slate.py"){WorkingDirectory=RuntimeDir,CreateNoWindow=true,UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8};
-   using(var worker=Process.Start(psi)){
+   if(!needsProviderKey)psi.EnvironmentVariables.Remove("CURSEFORGE_API_KEY");
+   bool bounded=op=="search"||op=="textures"||op.StartsWith("mod");
+   bool expired=false;
+   using(var worker=Process.Start(psi))
+   using(var limit=bounded?new System.Threading.Timer(_=>{
+    try{if(!worker.HasExited){expired=true;worker.Kill();}}
+    catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
+   },null,op=="textures"?180000:45000,System.Threading.Timeout.Infinite):null){
     if(op!="search"&&op!="textures"&&!op.StartsWith("mod")){
      activeWorker=worker;
      if(canceled){worker.Kill();throw new OperationCanceledException();}
     }
     var error=worker.StandardError.ReadToEndAsync();
-    var bytes=Encoding.UTF8.GetBytes(request+"\n");worker.StandardInput.BaseStream.Write(bytes,0,bytes.Length);worker.StandardInput.Close();
+    var bytes=Encoding.UTF8.GetBytes(request+"\n");worker.StandardInput.BaseStream.Write(bytes,0,bytes.Length);worker.StandardInput.BaseStream.Flush();if(!transfer)worker.StandardInput.Close();
     Answer answer=null;string s;
     while((s=worker.StandardOutput.ReadLine())!=null){
      if(!s.StartsWith("{"))continue;
      var result=Runner.Json().Deserialize<Answer>(s);
-     if(!string.IsNullOrEmpty(result.diagnostic))Dispatcher.Invoke(new Action(()=>ShowAuthReport(result.diagnostic)));else if(!string.IsNullOrEmpty(result.progress))Dispatcher.BeginInvoke(new Action(()=>StatusNote(result.progress)));
+     if(!string.IsNullOrEmpty(result.diagnostic))Dispatcher.Invoke(new Action(()=>ShowAuthReport(result.diagnostic)));
+     else if(!string.IsNullOrEmpty(result.progress)){
+      if(result.checkpoint&&transfer){
+       bool proceed=Dispatcher.Invoke(new Func<bool>(()=>{
+        if(canceled||ticket==null||ticket!=operationNotice)return false;
+        if(result.commit){committing=true;ticket.Set(result.progress,NoticeState.Working);}
+        else ticket.Progress(result.progress,result.completed,result.totalBytes);
+        return true;
+       }));
+       byte[] reply=Encoding.ASCII.GetBytes(proceed?"yes\n":"no\n");
+       worker.StandardInput.BaseStream.Write(reply,0,reply.Length);worker.StandardInput.BaseStream.Flush();
+      }else if(ticket!=null)Dispatcher.BeginInvoke(new Action(()=>{
+       if(ticket!=operationNotice||canceled)return;
+       ticket.Progress(result.progress,result.completed,result.totalBytes);
+       if(signingIn)LoginNote(result.progress,Ink);
+      }));
+     }
      else answer=result;
     }
     worker.WaitForExit();
+    if(expired)throw new TimeoutException("Request timed out. Check your connection and retry.");
     if(answer==null||worker.ExitCode!=0)throw new Exception("Launcher service failed. Keep the runtime folder beside Slate.exe.");
+    if(answer.retrySeconds>0&&op=="search")return answer;
     if(!string.IsNullOrEmpty(answer.error))throw new Exception(answer.error);
     return answer;
    }
   });
  }
- async void Operation(Func<Task<string>> action,string note){
+ void OperationStep(string text,bool cancel=true){
+  var n=operationNotice;
+  if(n==null)return;
+  if(!cancel){n.Set(text,NoticeState.Working);return;}
+  n.Set(text,NoticeState.Working,"Cancel",()=>{
+   if(n!=operationNotice||committing||canceled)return;
+   n.Set("Canceling…",NoticeState.Working);
+   if(cooperative)canceled=true;else CancelRequest();
+  });
+ }
+ async void Operation(Func<Task<string>> action,string note,string title="Minecraft",Action retry=null){
   if(busy){StatusNote("A launcher task is in progress.");return;}
-  busy=true;canceled=false;cancelAction.Visibility=Visibility.Visible;StatusNote(note);
-  try{StatusNote(await action());if(signingIn)LoginNote(feedback,Green);}
-  catch(Exception ex){StatusNote(canceled?"Action canceled.":ex.Message);if(signingIn)LoginNote(feedback,Sun);}
-  finally{activeWorker=null;busy=false;signingIn=false;SaveLaunch();string result=feedback;LaunchView(view);ShowBubble(result);}
+  busy=true;canceled=cooperative=committing=false;
+  var n=operationNotice=new Bulletin(this,title);
+  OperationStep(note);
+  if(signingIn)LoginNote(note,Ink);
+  try{
+   string result=await action();
+   feedback=result;
+   if(result.EndsWith(" canceled."))n.Set(result,NoticeState.Info);
+   else n.Set(result,NoticeState.Success);
+   if(signingIn)LoginNote(result,Green);
+  }catch(Exception ex){
+   feedback=canceled?"Action canceled.":ex.Message;
+   if(canceled)n.Set(feedback,NoticeState.Info);
+   else if(retry==null)n.Set(feedback,NoticeState.Error);
+   else n.Set(feedback,NoticeState.Error,"Retry",()=>{
+    if(busy){StatusNote("Wait for the current task to finish.");return;}
+    n.Dismiss();retry();
+   });
+   if(signingIn)LoginNote(feedback,Sun);
+  }finally{
+   operationNotice=null;activeWorker=null;busy=signingIn=cooperative=committing=false;SaveLaunch();
+   if(view!="Editor"&&view!="Pack Studio")LaunchView(view);
+  }
  }
  Process game;
- void PlayGame(){
-  if(game!=null&&!game.HasExited){StatusNote("Minecraft is running.");return;}
+ static bool ClientSupported(LaunchOptions settings){return settings.fabric&&settings.version=="1.21.6";}
+ void WatchGame(){
+  var started=game;
+  // Python owns the child process. Retain a handle before Java exits so
+  // the exit code survives removal of the PID from the process table.
+  try{var handle=started.Handle;}
+  catch(InvalidOperationException){}
+  catch(System.ComponentModel.Win32Exception){}
+  var monitor=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
+  monitor.Tick+=(sender,args)=>{
+   if(!started.HasExited)return;
+   monitor.Stop();
+   if(game==started){
+    game=null;stopArmed=closingGame=false;UpdatePlay();
+    int? code=null;
+    try{code=started.ExitCode;}
+    catch(InvalidOperationException){}
+    catch(System.ComponentModel.Win32Exception){}
+    StatusNote(!code.HasValue||code==0?"Minecraft closed.":"Minecraft stopped with exit code "+code+". Check logs/latest.log in the game folder.",code.HasValue&&code!=0);
+   }
+   started.Dispose();
+  };
+  monitor.Start();
+ }
+ async void PlayGame(){
+  if(preparingGame){
+   if(canceled)return;
+   if(!stopArmed){stopArmed=true;UpdatePlay();return;}
+   stopArmed=false;
+   CancelRequest();UpdatePlay();return;
+  }
+  if(game!=null){
+   if(game.HasExited||closingGame)return;
+   if(!stopArmed){stopArmed=true;UpdatePlay();return;}
+   stopArmed=false;
+   var running=game;
+   try{
+    running.Refresh();
+    if(!running.CloseMainWindow()){StatusNote("Minecraft has no available window yet. Try again shortly.");return;}
+    closingGame=true;UpdatePlay();
+    await Task.Delay(10000);
+    if(game==running&&!running.HasExited){
+     closingGame=false;StatusNote("Minecraft is still running. Check its window before trying again.");
+    }
+   }catch(InvalidOperationException){StatusNote("Minecraft is closing or its window is unavailable.");}
+   catch(System.ComponentModel.Win32Exception){StatusNote("Could not close Minecraft. Use Quit Game in its window.");}
+   finally{UpdatePlay();}
+   return;
+  }
+  if(busy){StatusNote("A launcher task is in progress.");return;}
   if(!opt.accounts.Any(a=>a.id==opt.account)){StatusNote("Sign in with Minecraft Java access to play. Guest tools are available without signing in.");LaunchView("Accounts");return;}
-  Operation(async()=>{
-   var result=await Work("launch");game=Process.GetProcessById(result.pid);WatchGame();
-   return opt.overlay?"Minecraft started. Press Right Shift for the menu in windowed mode.":"Minecraft started.";
-  },"Checking account and preparing Minecraft…");
+  stopArmed=false;busy=preparingGame=true;canceled=false;feedback="";UpdatePlay();
+  string problem=null;
+  try{
+   var result=await Work("launch");
+   game=Process.GetProcessById(result.pid);WatchGame();
+  }catch(Exception ex){problem=canceled?"Launch canceled.":ex.Message;}
+  finally{
+   activeWorker=null;stopArmed=false;busy=preparingGame=false;UpdatePlay();
+   SaveLaunch();
+   if(view!="Home")LaunchView(view);
+   if(problem!=null)StatusNote(problem,!canceled);
+  }
  }
  bool installed;
  int section;
@@ -564,7 +1259,7 @@ partial class Slate {
  string PackPath(ModInfo m){return Path.Combine(BrowserFolder,"slate-"+m.id+(section==4?".mrpack":".zip"));}
  string PackButton(ModInfo m){
   if(m.link!="")return "Open";
-  if(section==0||view=="Home"||chosenMod!=null&&chosenMod.origin=="Home")return "Install";
+  if(section==0||chosenMod!=null&&chosenMod.origin=="Home")return "Install";
   return File.Exists(PackPath(m))?"Folder":section>=3?"Download":"Install";
  }
  void ShowContentFolder(){Directory.CreateDirectory(BrowserFolder);Process.Start("explorer.exe","\""+BrowserFolder+"\"");}
@@ -575,23 +1270,36 @@ partial class Slate {
   if(cf&&modSort=="follows")modSort="relevance";
   RefineMods();
  }
+ void LibraryHighlight(Button button,bool on){
+  ((UI.MotionButton)button).VectorCorners=true;
+  if(!on)return;
+  ((UI.MotionButton)button).Quiet=true;
+  var color=Palette.Get(Accent).Color;color.A=46;
+  button.Background=new SolidColorBrush(color);
+ }
+ Button LibraryTab(string glyph,string label,bool selected,Action activate){
+  var button=Btn(glyph,label,activate,double.NaN,SlateTokens.RowHeight,Clear);
+  button.Padding=new Thickness(SlateTokens.Inset,0,SlateTokens.Inset,0);
+  LibraryHighlight(button,selected);
+  return button;
+ }
  void LibraryTabs(DockPanel panel){
   var rail=Space(Put(panel,new DockPanel(),Dock.Top),0,12);
   var providers=Put(rail,Row(),Dock.Right);
   foreach(bool cf in new[]{false,true}){
    var name=cf?"CurseForge":"Modrinth";bool on=cf==curse&&!installed;
-   var btn=Put(providers,Btn("",name,()=>SelectSection(section,cf),cf?115:105,32,on?Active:Clear,name),Dock.Left,2);
+   var btn=Put(providers,Btn("",name,()=>SelectSection(section,cf),double.NaN,SlateTokens.RowHeight,Clear),Dock.Left,cf?0:SlateTokens.Unit);
+   btn.Padding=new Thickness(SlateTokens.Inset,0,SlateTokens.Inset,0);
+   if(!on)OnIntent(btn,()=>WarmResults(new BrowseRequest(this,section,cf)),185);
+   LibraryHighlight(btn,on);
    var group=Row();Put(group,new Border{Background=new SolidColorBrush(cf?Color.FromRgb(255,116,55):Color.FromRgb(42,210,131)),CornerRadius=new CornerRadius(5),Height=9,Width=9},Dock.Left,8);
    Put(group,Word(name,on?Ink:Muted,13));btn.Content=group;
   }
   var strip=Put(rail,new WrapPanel());
   for(int i=0;i<titles.Length;i++){
    int k=i;bool on=section==k;
-   var b=Put(strip,Btn("",titles[k],()=>SelectSection(k,curse),new[]{60,80,78,94,92}[i],32,Clear));
-   var label=new StackPanel();
-   Put(label,Word(titles[i],on?Ink:Muted,13)).FontWeight=on?FontWeights.SemiBold:FontWeights.Normal;
-   Space(Put(label,new Border{Height=2,Background=B(on?Accent:Clear),CornerRadius=new CornerRadius(1)}),5);
-   b.Content=label;
+   var tab=Put(strip,LibraryTab("",titles[k],on,()=>SelectSection(k,curse)),Dock.Left,SlateTokens.Unit);
+   if(!on||installed)OnIntent(tab,()=>WarmResults(new BrowseRequest(this,k,curse)),185);
   }
  }
  string[] Categories(){
@@ -616,6 +1324,13 @@ partial class Slate {
   field.KeyDown+=(s,e)=>{if(e.Key==Key.Enter){e.Handled=true;WebsiteSearch(field.Text);}};
   Space(Put(wrapper,ModText("For in-app results, set CURSEFORGE_API_KEY in your Windows environment and restart Slate.",Muted,12)),16,0);
  }
+ Grid BrowserRow(Panel parent,double height=64,bool interactive=true){
+  var row=Put(parent,interactive?InteractiveSurface(10):new Grid());
+  row.Height=height;
+  row.Margin=new Thickness(0,0,0,8);
+  Put(row,new Border{CornerRadius=new CornerRadius(10),Background=B(Paper),IsHitTestVisible=false});
+  return row;
+ }
  void LocalPacks(StackPanel list){
   var folder=BrowserFolder;
   var files=Directory.Exists(folder)?Directory.GetFileSystemEntries(folder).Where(p=>Directory.Exists(p)||p.EndsWith(section==4?".mrpack":".zip",StringComparison.OrdinalIgnoreCase)).OrderBy(Path.GetFileName).ToArray():new string[0];
@@ -627,10 +1342,21 @@ partial class Slate {
    var match=Regex.Match(name,@"^slate-([A-Za-z0-9_-]+)\.(zip|mrpack)$");
    var info=match.Success?cached.Where(p=>p.Key.Contains("|"+kinds[section]+"|mr|")).SelectMany(p=>p.Value.items).FirstOrDefault(m=>m.id==match.Groups[1].Value):null;
    var body=new DockPanel();
-   var frame=Put(parent,Box(body,10,"Field",8));frame.Margin=new Thickness(opt.linearMods?0:5,0,opt.linearMods?0:5,9);
+   if(opt.linearMods){
+    body.Margin=new Thickness(14,0,16,0);
+    var surface=BrowserRow(parent,64);Put(surface,body);BindLibraryEntry(surface,info,file);
+   }else{
+    var tile=new DockPanel();
+    var foot=Space(Put(tile,new DockPanel{LastChildFill=false},Dock.Bottom),8);
+    LibraryActions(foot,file,true);
+    Put(tile,body);
+    var surface=InteractiveSurface(10);Put(surface,tile);tile.Margin=new Thickness(12);BindLibraryEntry(surface,info,file);
+    var card=Put(parent,Box(surface,0,Paper,10));
+    card.BorderThickness=new Thickness(0);card.Margin=new Thickness(4,0,4,8);
+   }
    if(info!=null)Put(body,ModImage(info),Dock.Left,10);
-   else Put(body,Icon("folder",21,Muted),Dock.Left,10);
-   Put(body,Btn("folder","",()=>Process.Start("explorer.exe","/select,\""+file+"\""),32,32,Clear,"Show in folder"),Dock.Right);
+   else Put(body,Icon("folder",21,GlyphInk),Dock.Left,10);
+   if(opt.linearMods)LibraryActions(body,file,false);
    var labels=Put(body,new StackPanel{VerticalAlignment=VerticalAlignment.Center});
    Put(labels,Txt(info==null?Path.GetFileNameWithoutExtension(file):info.title,14,true)).ToolTip=name;
    Put(labels,Word(name,Muted,12)).ToolTip=name;
@@ -639,34 +1365,42 @@ partial class Slate {
 
  void DownloadContent(ModInfo mod){
   if(File.Exists(PackPath(mod))){ShowContentFolder();return;}
-  int target=section;string folder=BrowserFolder,version=opt.version;
-  Operation(async()=>{
+  int target=section;string version=opt.version;
+  Operation(()=>DownloadOne(mod,target,version),"Checking compatible releases…",mod.title);
+ }
+ async Task<string> DownloadOne(ModInfo mod,int target,string version){
+   string folder=BrowserFolder;
    var plan=await Work("packplan",mod.id);
-   if(section!=target||opt.version!=version||curse||view!="Mods"&&view!="Mod detail")return "Download canceled.";
+   if(canceled||section!=target||opt.version!=version||curse||installed||landing==null&&view!="Mod detail")return "Download canceled.";
    string note=new[]{"","Enable the pack under Minecraft’s Resource Packs settings.","Select the shader in a compatible shader loader such as Iris.","Copy this ZIP into your chosen world's datapacks folder.","Import this .mrpack file with a compatible launcher."}[target];
-   if(!Prompt(target>=3?"Download from Modrinth":"Install from Modrinth",plan.title+"\n\n"+folder+"\n\n"+note,target>=3?"Download":"Install","download"))return "Download canceled.";
+   OperationStep("Waiting for approval",false);
+   if(!Prompt(target>=3?"Download from Modrinth":"Install from Modrinth",plan.title+"\n"+folder+"\n"+note,target>=3?"Download":"Install","download"))return "Download canceled.";
+   OperationStep("Downloading…");
    await Work("packdownload",mod.id,plan.digest);
    return "Saved "+mod.title+". "+note;
-  },"Checking compatible releases…");
+
  }
 
- string CurrentKind {get{return view=="Home"||installed||chosenMod!=null&&chosenMod.origin=="Home"?"mod":kinds[section];}}
+ string CurrentKind {get{return installed||chosenMod!=null&&chosenMod.origin=="Home"?"mod":kinds[section];}}
  string modCategory="",modSort="relevance",modSide="";
  static readonly string[] browsingCategories={"Adventure","Cursed","Decoration","Economy","Equipment","Food","Game mechanics","Library","Magic","Management","Minigame","Mobs","Optimization","Social","Storage","Technology","Transportation","Utility","Worldgen"};
  static readonly string[] sortKeys={"relevance","downloads","follows","updated","newest"};
  static readonly string[] sortNames={"Relevance","Downloads","Followers","Updated","Newest"};
  readonly Dictionary<string,BitmapSource> browserArt=new Dictionary<string,BitmapSource>();
  readonly System.Threading.SemaphoreSlim artQueue=new System.Threading.SemaphoreSlim(4);
- async void LoadBanner(Border banner,string url){
+ readonly Dictionary<string,BitmapSource> detailArt=new Dictionary<string,BitmapSource>();
+ async Task<BitmapSource> BannerSource(Border banner,string url,bool large){
   Uri uri;
   if(!Uri.TryCreate(url,UriKind.Absolute,out uri)||uri.Scheme!="https"||!uri.IsDefaultPort||uri.UserInfo!=""||
-   (uri.Host!="cdn.modrinth.com"&&uri.Host!="cdn-raw.modrinth.com"&&uri.Host!="media.forgecdn.net"&&uri.Host!="mediafilez.forgecdn.net"&&uri.Host!="mediaedge.forgecdn.net"))return;
+   (uri.Host!="cdn.modrinth.com"&&uri.Host!="cdn-raw.modrinth.com"&&uri.Host!="media.forgecdn.net"&&uri.Host!="mediafilez.forgecdn.net"&&uri.Host!="mediaedge.forgecdn.net"))return null;
+  // Keep large images out of the thumbnail cache.
+  var cache=large?detailArt:browserArt;
   BitmapSource source;
-  if(!browserArt.TryGetValue(url,out source)){
+  if(!cache.TryGetValue(url,out source)){
    await artQueue.WaitAsync();
    try{
-    if(!banner.IsLoaded)return;
-    if(!browserArt.TryGetValue(url,out source)){
+    if(!banner.IsLoaded)return null;
+    if(!cache.TryGetValue(url,out source)){
      source=await Task.Run(()=>{
       var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(uri);
       req.UserAgent="SlateDesktop/1.0 (native Minecraft Java launcher)";req.AllowAutoRedirect=false;req.Timeout=req.ReadWriteTimeout=6500;
@@ -679,23 +1413,31 @@ partial class Slate {
        buffer.Position=0;
        var frame=BitmapFrame.Create(buffer,BitmapCreateOptions.DelayCreation,BitmapCacheOption.None);
        if(frame.PixelWidth<1||frame.PixelHeight<1||frame.PixelHeight>frame.PixelWidth*2L||frame.PixelHeight*(long)frame.PixelWidth>24000000)return null;
-       buffer.Position=0;var pic=new BitmapImage();pic.BeginInit();pic.StreamSource=buffer;pic.DecodePixelWidth=Math.Min(660,frame.PixelWidth);pic.CacheOption=BitmapCacheOption.OnLoad;pic.EndInit();pic.Freeze();return pic;
+       buffer.Position=0;var pic=new BitmapImage();pic.BeginInit();pic.StreamSource=buffer;pic.DecodePixelWidth=Math.Min(large?1800:660,frame.PixelWidth);pic.CacheOption=BitmapCacheOption.OnLoad;pic.EndInit();pic.Freeze();return pic;
       }
      });
-     if(source==null)return;
-     if(browserArt.Count>=48)browserArt.Remove(browserArt.Keys.First());
-     browserArt[url]=source;
+     if(source==null)return null;
+     if(cache.Count>=(large?4:48))cache.Remove(cache.Keys.First());
+     cache[url]=source;
     }
-   }catch(Exception){return;}finally{artQueue.Release();}
+   }catch(Exception){return null;}finally{artQueue.Release();}
   }
-  if(!banner.IsLoaded)return;
+  if(!banner.IsLoaded)return null;
+  return source;
+ }
+ async void LoadBanner(Border banner,string url){
+  banner.Child=Ghost(Placeholder.Image);
+  var source=await BannerSource(banner,url,false);
+  banner.Child=null;
+  if(source==null||!banner.IsLoaded)return;
   banner.Background=new ImageBrush(source){Stretch=Stretch.UniformToFill};banner.Opacity=1;
   if(Motion)Animate(banner,OpacityProperty,0,1,230);
  }
  Button LayoutChoice(bool list){
   string label=list?"List view":"Grid view";bool chosen=opt.linearMods==list;
-  var b=Btn("","",()=>{if(!chosen){opt.linearMods=list;SaveLaunch();LaunchView("Mods");}},33,30,chosen?Active:Clear,label);
-  var glyph=new Canvas{Width=16,Height=16};
+  var b=Btn("","",()=>{if(!chosen){opt.linearMods=list;SaveLaunch();RefreshBrowser();}},SlateTokens.LayoutWidth,SlateTokens.LayoutHeight,Clear,label);
+  b.Padding=new Thickness(0);LibraryHighlight(b,chosen);
+  var glyph=new Canvas{Width=SlateTokens.IconSize,Height=SlateTokens.IconSize};
   string color=chosen?Accent:Muted;
   for(int i=0;i<(list?3:4);i++){
    var dot=Put(glyph,new Border{CornerRadius=new CornerRadius(1),Background=B(color),Width=list?3:6,Height=list?3:6});
@@ -704,72 +1446,105 @@ partial class Slate {
   }
   b.Content=glyph;System.Windows.Automation.AutomationProperties.SetName(b,label);return b;
  }
- void RefineMods(){offsetMods=0;LaunchView("Mods");}
+ Border browserWorkspace;
+ void RefreshBrowser(){
+  if(landing==null||browserWorkspace==null){LaunchView("Mods");return;}
+  browserGeneration++;
+  var panel=new DockPanel();
+  browserWorkspace.Child=panel;
+  BrowserContents(panel);
+ }
+ void RefineMods(){offsetMods=0;RefreshBrowser();}
  void ModsPage(){
-  var panel=new DockPanel();SoloPanel(Put(launchBody,Card(panel,15)),"Mods");
-  var hero=Space(Put(panel,new Grid{Height=66},Dock.Top),0,12);
-  var art=Put(hero,new Border{Background=new ImageBrush(HomeArtwork(opt.version)){Stretch=Stretch.UniformToFill},CornerRadius=new CornerRadius(9),Opacity=.46});
-  art.OpacityMask=new LinearGradientBrush(Colors.Transparent,Colors.White,0){StartPoint=new Point(.06,0),EndPoint=new Point(.94,0)};
-  var header=Put(hero,new DockPanel{Margin=new Thickness(4,0,12,0)});
+  var panel=new DockPanel();
+  var workspace=Put(launchBody,new Border{Child=panel,Padding=new Thickness(18,9,18,14),Background=Brushes.Transparent});
+  browserWorkspace=workspace;SoloPanel(workspace,"Mods");
+  BrowserContents(panel);
+ }
+ void BrowserContents(DockPanel panel){
+  libraryEntries.Clear();
+  panel.PreviewMouseLeftButtonDown+=(s,e)=>{
+   if((Keyboard.Modifiers&ModifierKeys.Control)==0)ClearLibrarySelection();
+  };
+  var header=Space(Put(panel,new DockPanel{Height=66},Dock.Top),0,12,6,0);
   Put(header,ReleaseButton(139),Dock.Right);
-  Put(header,Btn("folder","Folder",()=>{if(section==0)OpenInstance();else ShowContentFolder();},94,36,Raised),Dock.Right,8);
+  Put(header,Btn("folder","Folder",ShowContentFolder,94,36,Clear),Dock.Right,8);
   var heading=Put(header,new StackPanel{VerticalAlignment=VerticalAlignment.Center});
-  Put(heading,Txt(installed?(section>=3?"Downloaded ":"Installed ")+titles[section].ToLowerInvariant():"Browse "+titles[section].ToLowerInvariant(),24,true));
-  Put(heading,Word(installed?(section==0?"Fabric":"Java Edition")+"   /   "+opt.version:(curse?"CurseForge":"Modrinth")+(section==0?"   /   Fabric":"   /   Java Edition")+"   /   "+opt.version,Muted,12));
+  Put(heading,Txt(installed?(section>=3?"Downloaded ":"Installed ")+titles[section].ToLowerInvariant():"Browse "+titles[section].ToLowerInvariant(),25,true));
+  Space(Put(heading,Word(installed?(section==0?"Fabric":"Java Edition")+"   /   "+opt.version:(curse?"CurseForge":"Modrinth")+(section==0?"   /   Fabric":"   /   Java Edition")+"   /   "+opt.version,"ControlText",12)),3);
   LibraryTabs(panel);
-  var top=Space(Put(panel,new DockPanel(),Dock.Top),0,10);
+  var top=Put(panel,new DockPanel(),Dock.Top);
   var toggle=Put(top,Row(),Dock.Right);
-  Put(toggle,LayoutChoice(false),Dock.Left,2);Put(toggle,LayoutChoice(true));
+  Put(toggle,LayoutChoice(false),Dock.Left,SlateTokens.Unit);Put(toggle,LayoutChoice(true));
   if(WebOnly&&!installed)toggle.Visibility=Visibility.Collapsed;
   if(!installed&&!WebOnly){
    Button sort=null,side=null;
-   sort=Put(top,Btn("chevron-down",sortNames[Array.IndexOf(sortKeys,modSort)],()=>Popup(sort,Enumerable.Range(0,sortKeys.Length).Where(i=>!curse||i!=2).Select(i=>ActPair((modSort==sortKeys[i]?"✓  ":"")+sortNames[i],()=>{modSort=sortKeys[i];RefineMods();}))),119,32,Raised),Dock.Right,10);
+   sort=Put(top,Btn("chevron-down",sortNames[Array.IndexOf(sortKeys,modSort)],()=>Popup(sort,Enumerable.Range(0,sortKeys.Length).Where(i=>!curse||i!=2).Select(i=>ActPair((modSort==sortKeys[i]?"✓  ":"")+sortNames[i],()=>{modSort=sortKeys[i];RefineMods();}))),double.NaN,SlateTokens.RowHeight,Clear),Dock.Right,SlateTokens.Gap);
+   sort.Padding=new Thickness(SlateTokens.Inset,0,SlateTokens.Inset,0);
    var sides=new[]{"","unsupported","optional","required"};
    var labels=new[]{"Any server","Client only","Server optional","Server required"};
-   if(!curse&&section==0)side=Put(top,Btn("filter",labels[Array.IndexOf(sides,modSide)],()=>Popup(side,labels.Select((label,i)=>ActPair((modSide==sides[i]?"✓  ":"")+label,()=>{modSide=sides[i];RefineMods();}))),139,32,Clear),Dock.Right,6);
+   if(!curse&&section==0)side=Put(top,Btn("filter",labels[Array.IndexOf(sides,modSide)],()=>Popup(side,labels.Select((label,i)=>ActPair((modSide==sides[i]?"✓  ":"")+label,()=>{modSide=sides[i];RefineMods();}))),double.NaN,SlateTokens.RowHeight,Clear),Dock.Right,SlateTokens.Unit);
+   if(side!=null)side.Padding=sort.Padding;
   }
   var tabs=Put(top,new DockPanel{LastChildFill=false});
-  Put(tabs,Btn("search","Discover",()=>{if(installed){installed=false;LaunchView("Mods");}},108,34,installed?Clear:Active),Dock.Left,4);
-  Put(tabs,Btn("download",section>=3?"Downloads":"Installed",()=>{if(!installed){installed=true;LaunchView("Mods");}},118,34,installed?Active:Clear),Dock.Left,8);
-  Space(Put(panel,Rule(false),Dock.Top),0,12);
+  var discover=Put(tabs,LibraryTab("search","Discover",!installed,()=>{if(installed){installed=false;RefreshBrowser();}}),Dock.Left,SlateTokens.Unit);
+  if(installed)OnIntent(discover,()=>WarmResults(new BrowseRequest(this)),185);
+  Put(tabs,LibraryTab("download",section>=3?"Downloads":"Installed",installed,()=>{if(!installed){installed=true;RefreshBrowser();}}),Dock.Left,SlateTokens.Gap);
+  top.Margin=new Thickness(0,0,0,16);
   if(installed){
-   var listing=new StackPanel();var scroll=Put(panel,Scroll(listing));Arrive(listing,0,5,0,155);
-   if(section==0)LocalMods(listing,()=>LaunchView("Mods"),!opt.linearMods);else LocalPacks(listing);
-   if(returnOffset.HasValue)scroll.ScrollToVerticalOffset(returnOffset.Value);return;
+   var listing=new StackPanel();var scroll=Put(panel,Scroll(listing));Arrive(listing,0,5,0,SlateTokens.Selection);
+   if(section==0)LocalMods(listing,!opt.linearMods);else LocalPacks(listing);
+   if(view=="Mods"&&returnOffset.HasValue)scroll.ScrollToVerticalOffset(returnOffset.Value);return;
   }
   if(WebOnly){BrowseWebsite(panel);return;}
-  var sideBar=Put(panel,new DockPanel{Width=160},Dock.Left,15);
+  var sideBar=Put(panel,new DockPanel{Width=160},Dock.Left,16);
   if(curse)sideBar.Visibility=Visibility.Collapsed;
-  var sep=Put(sideBar,new Border{Width=1,Background=B(Edge)},Dock.Right);
-  var cats=new StackPanel{Margin=new Thickness(0,0,12,0)};
+
+  var cats=new StackPanel{Margin=new Thickness(2,0,12,0),UseLayoutRounding=true};
   var categoryScroll=Put(sideBar,Scroll(cats));
-  Space(Put(cats,Word("CATEGORIES",Muted,11)),7,10,10);
+  Space(Put(cats,Word("CATEGORIES",Muted,11)),8,8,12);
   foreach(var label in new[]{"All categories"}.Concat(Categories())){
    string value=label=="All categories"?"":label.ToLowerInvariant().Replace(" ","-");
    bool active=modCategory==value;
-   var button=Space(Put(cats,Btn("",label,()=>{modCategory=value;RefineMods();},double.NaN,30,active?Active:Clear)),0,2);
+   var button=Space(Put(cats,Btn("",label,()=>{modCategory=value;RefineMods();},double.NaN,SlateTokens.RowHeight,active?Active:Clear)),0,4);
    if(active)button.Loaded+=(sender,args)=>{
     double y=button.TranslatePoint(new Point(),cats).Y;
     if(y+button.ActualHeight+20>categoryScroll.ViewportHeight)categoryScroll.ScrollToVerticalOffset(Math.Max(0,y-categoryScroll.ViewportHeight*.5));
    };
+   if(!active)OnIntent(button,()=>WarmResults(new BrowseRequest(this,-1,false,value)),230);
+   LibraryHighlight(button,active);
+
    button.HorizontalContentAlignment=HorizontalAlignment.Left;
-   button.Content=Space(Txt(label,13,active),0,0,10);((TextBlock)button.Content).Foreground=B(active?Ink:Muted);
+   button.Content=Space(Txt(label,13,active),0,0,12);((TextBlock)button.Content).Foreground=B(active?Ink:Muted);
   }
-  var row=Space(Put(panel,new DockPanel(),Dock.Top),0,9);
-  var count=Put(row,Word("Loading mods…",Muted,13));
+  var row=Space(Put(panel,new DockPanel(),Dock.Top),0,8);
+  var count=Put(Put(row,new Grid()),Word("",Muted,13));
   var input=Search(row,"Search "+titles[section].ToLowerInvariant(),()=>{},320,"search",true);input.MaxLength=100;input.Text=queryMods;
-  Action search=()=>{queryMods=input.Text.Trim();RefineMods();};
+  var pages=Space(Put(panel,Row(),Dock.Bottom),8);pages.HorizontalAlignment=HorizontalAlignment.Center;
+  var results=new StackPanel();var viewport=Put(panel,Scroll(results));
+  var debounce=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(420)};
+  Action search=()=>{
+   debounce.Stop();
+   if(!input.IsLoaded)return;
+   var next=input.Text.Trim();
+   if(next==queryMods)return;
+   queryMods=next;offsetMods=0;viewport.ScrollToTop();
+   FetchMods(results,count,pages);
+  };
+  debounce.Tick+=(sender,args)=>search();
+  input.Unloaded+=(sender,args)=>debounce.Stop();
+  input.TextChanged+=(sender,args)=>{debounce.Stop();debounce.Start();};
   var field=(Border)row.Children[row.Children.Count-1];
-  HeaderSearch(row,field,input,"Search "+titles[section].ToLowerInvariant(),null,280,()=>{if(queryMods!="")search();});
+  field.Background=Brushes.Transparent;field.BorderThickness=new Thickness(0);
+  HeaderSearch(row,field,input,"Search "+titles[section].ToLowerInvariant(),null,SlateTokens.Window,()=>{if(queryMods!="")search();});
   field.MouseLeftButtonUp+=(s,e)=>{if(input.IsKeyboardFocused&&e.GetPosition(field).X<30&&input.Text.Trim()!=queryMods)search();};
   input.KeyDown+=(s,e)=>{if(e.Key==Key.Enter){e.Handled=true;search();}};
-  var pages=Space(Put(panel,Row(),Dock.Bottom),9);pages.HorizontalAlignment=HorizontalAlignment.Center;
-  var results=new StackPanel();Put(panel,Scroll(results));Arrive(results,0,5,0,155);FetchMods(results,false,count,pages);
+  Arrive(results,0,5,0,SlateTokens.Selection);FetchMods(results,count,pages);
  }
  void BrowserPages(StackPanel pages,int total){
   pages.Children.Clear();int page=offsetMods/12,last=(total+11)/12-1;
   if(last<=0)return;
-  Action<int> go=i=>{if(i!=page){offsetMods=i*12;LaunchView("Mods");}};
+  Action<int> go=i=>{if(i!=page){offsetMods=i*12;RefreshBrowser();}};
   Put(pages,Btn("left","",()=>go(page-1),30,30,Clear,"Previous page"),Dock.Left,4).IsEnabled=page>0;
   int prior=-1;
   for(int i=0;i<=last;i++){
@@ -781,122 +1556,313 @@ partial class Slate {
   Put(pages,Btn("chevron-right","",()=>go(page+1),30,30,Clear,"Next page")).IsEnabled=page<last;
  }
  UniformGrid ModTiles(StackPanel list){
-  var grid=Put(list,new UniformGrid{Columns=3,Margin=new Thickness(-5,0,-5,0)});
-  list.SizeChanged+=(s,e)=>{int cols=Math.Max(1,Math.Min(6,(int)((e.NewSize.Width+10)/250)));if(grid.Columns!=cols)grid.Columns=cols;};
+  var grid=Put(list,new UniformGrid{Columns=3,Margin=new Thickness(-4,0,-4,0)});
+  grid.SizeChanged+=(s,e)=>{int cols=Math.Max(1,Math.Min(6,(int)(e.NewSize.Width/248)));if(grid.Columns!=cols)grid.Columns=cols;};
   return grid;
  }
  string ModStats(ModInfo mod){
   return mod.author+"   ·   "+(mod.downloads>=1000000?(mod.downloads/1e6).ToString("0.#")+"M":mod.downloads>=1000?(mod.downloads/1000d).ToString("0.#")+"K":mod.downloads.ToString("N0"))+" downloads";
  }
+  // If another full row nearly fits, shorten only the artwork to clear the scroll fade.
+ void FitTile(FrameworkElement card,Panel tiles,Action<int> resize){
+   ScrollViewer viewport=null;
+   Action fit=()=>{
+    double available=viewport==null?0:viewport.ActualHeight-8;
+    int rows=Math.Max(1,(int)Math.Floor(available/212));
+    int trim=available<=0?0:Math.Min(32,Math.Max(0,(int)Math.Ceiling((244-available/rows)/4)*4));
+    card.Height=236-trim;if(resize!=null)resize(trim);
+   };
+   SizeChangedEventHandler resized=(sender,args)=>{if(args.HeightChanged)fit();};
+   card.Loaded+=(sender,args)=>{
+    DependencyObject node=tiles;
+    while(node!=null&&!(node is ScrollViewer))node=VisualTreeHelper.GetParent(node);
+    viewport=node as ScrollViewer;
+    if(viewport!=null)viewport.SizeChanged+=resized;
+    fit();
+   };
+   card.Unloaded+=(sender,args)=>{if(viewport!=null)viewport.SizeChanged-=resized;viewport=null;};
+  }
  void ModTile(Panel tiles,ModInfo mod,string path,bool local){
-  var body=new DockPanel();
-  var card=Put(tiles,Box(body,0,"Field",10));
-  card.Height=local?181:232;card.Margin=new Thickness(5,0,5,10);
-  var foot=Space(Put(body,new DockPanel{LastChildFill=false,Height=30},Dock.Bottom),0,10,12,12);
-  var content=new DockPanel{Height=card.Height-42};
+  var surface=InteractiveSurface(10);
+  var body=Put(surface,new DockPanel());
+  var card=Put(tiles,new Border{Child=surface,Background=B(Paper),CornerRadius=new CornerRadius(10)});
+  card.Height=local?184:236;card.Margin=new Thickness(4,0,4,8);
+  var foot=Space(Put(body,new DockPanel{LastChildFill=false,Height=SlateTokens.RowHeight},Dock.Bottom),0,12,12,12);
+  var content=new DockPanel{Height=card.Height-44};
   var photo=Put(content,new Grid{Height=86},Dock.Top);
   var art=Put(photo,new Grid{Height=66,VerticalAlignment=VerticalAlignment.Top,ClipToBounds=true});
   art.SizeChanged+=(s,e)=>{double w=art.ActualWidth;art.Clip=new RectangleGeometry(new Rect(0,0,w,84),9,9);};
-  var mark=ModImage(mod);var img=mark as Image;
+  if(!local)FitTile(card,tiles,trim=>{
+   content.Height=card.Height-44;photo.Height=86-trim;art.Height=66-trim;
+  });
+  var mark=ModImage(mod,local);var img=mark as Image;
   if(img!=null)Put(art,new Border{Background=new ImageBrush(img.Source){Stretch=Stretch.UniformToFill},Effect=new System.Windows.Media.Effects.BlurEffect{Radius=24},Margin=new Thickness(-18),Opacity=.48});
   else Put(art,new Border{Background=new ImageBrush(HomeArtwork(opt.version)){Stretch=Stretch.UniformToFill},Opacity=.45});
   if(!string.IsNullOrEmpty(mod.cover)){
    var banner=Put(art,new Border());banner.Loaded+=(s,e)=>{if(banner.Background==null)LoadBanner(banner,mod.cover);};
   }
-  var holder=Put(photo,Box(mark,3,"Field",10));
-  holder.HorizontalAlignment=HorizontalAlignment.Left;holder.VerticalAlignment=VerticalAlignment.Bottom;holder.Margin=new Thickness(11,0,0,0);
+  var holder=Put(photo,new Border{Child=mark,Background=B(Paper),Padding=new Thickness(3),CornerRadius=new CornerRadius(10)});
+  holder.HorizontalAlignment=HorizontalAlignment.Left;holder.VerticalAlignment=VerticalAlignment.Bottom;holder.Margin=new Thickness(12,0,0,0);
   var labels=Space(Put(content,new StackPanel()),4,0,12,12);
   var name=Put(labels,Txt(mod.title,15,true));
-  var meta=Space(Put(labels,Word(local?(mod.id==""?"Local JAR":ModFileName(path)):ModStats(mod),Muted,12)),3,0);
+  var meta=Space(Put(labels,Word(local?LocalCaption(mod,path):ModStats(mod),Muted,12)),3,0);
   meta.ToolTip=meta.Text;
   if(!local){
    var summary=Space(Put(labels,Word(mod.description,Muted,12)),6);
-   summary.TextWrapping=TextWrapping.Wrap;summary.LineHeight=16;summary.MaxHeight=33;
+   summary.ToolTip=mod.description;summary.TextWrapping=TextWrapping.Wrap;summary.LineHeight=16;summary.MaxHeight=33;
    summary.TextTrimming=TextTrimming.CharacterEllipsis;
-   var install=Put(foot,Btn(mod.link!=""?"external-link":PackButton(mod)=="Folder"?"folder":"download",path!=null?"Installed":PackButton(mod),()=>{if(path!=null)OpenMod(mod,path,mark,name);else InstallMod(mod);},path!=null?105:110,29,path!=null?Raised:Accent));
-   install.IsEnabled=!busy;
+   string action=path!=null?"Installed":PackButton(mod);
+   if(action=="Folder")LibraryActions(foot,PackPath(mod),true);
+   else{
+    if(path!=null)Put(foot,RemoveButton(path),Dock.Left);
+    var install=Put(foot,Btn(mod.link!=""?"external-link":"download",action,()=>{if(path!=null)OpenMod(mod,path,mark,name);else InstallMod(mod);},112,SlateTokens.RowHeight,path!=null?Raised:Accent),path!=null?Dock.Right:Dock.Left);
+    install.IsEnabled=!busy;
+   }
   }else{
-   var status=Word("",Muted,12);
-   Action<bool> update=on=>{status.Text=on?"Enabled":"Disabled";status.Foreground=B(on?Green:Muted);};
-   update(File.Exists(path));ModToggle(foot,path,()=>LaunchView("Mods"),update);Put(foot,status);
+   LibraryActions(foot,path,true);
   }
+  BindLibraryEntry(surface,mod,path);
   ModHit(body,content,name,mark,mod,path);
   var hit=(Button)body.Children[body.Children.Count-1];hit.VerticalContentAlignment=VerticalAlignment.Stretch;
-  hit.ToolTip=local?"Preferences for "+mod.title:mod.description;
+  hit.ToolTip=local?"Preferences for "+mod.title:null;
  }
 
+ enum Placeholder { Image, Card, Result, Content, Sidebar, Release, Textures, Account, Count }
+ // One paint pass per placeholder, with no child controls or input targets.
+ // The shared clock runs only during active requests and skips clipped content.
+ sealed class Skeleton : FrameworkElement {
+  readonly Placeholder shape;
+  readonly Brush panel;
+  readonly LinearGradientBrush tint;
+  static readonly HashSet<Skeleton> mounted=new HashSet<Skeleton>();
+  static readonly DispatcherTimer pulse=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(33)};
+  static Skeleton(){
+   pulse.Tick+=(s,e)=>{
+    double phase=(Stopwatch.GetTimestamp()/(double)Stopwatch.Frequency%1.65)/1.65;
+    foreach(var item in mounted){
+     if(!item.OnScreen())continue;
+     double x=phase*2-.5;
+     item.tint.StartPoint=new Point(x-.48,.44);item.tint.EndPoint=new Point(x+.48,.56);
+    }
+   };
+  }
+  bool OnScreen(){
+   if(!IsVisible||ActualHeight<1||ActualWidth<1)return false;
+   Rect bounds=new Rect(RenderSize);
+   for(Visual node=this;node!=null;){
+    var parent=VisualTreeHelper.GetParent(node) as Visual;
+    if(parent==null)break;
+    bounds=node.TransformToAncestor(parent).TransformBounds(bounds);
+    var el=parent as UIElement;
+    if(el!=null&&(el.ClipToBounds||el is ScrollContentPresenter||el is Landing)){
+     bounds.Intersect(new Rect(el.RenderSize));
+     if(bounds.IsEmpty)return false;
+    }
+    node=parent;
+   }
+   return true;
+  }
+  public Skeleton(Placeholder kind,double height,bool motion){
+   shape=kind;Height=height;ClipToBounds=true;IsHitTestVisible=false;
+   panel=B(Paper);
+   var c=Palette.Get(Ink).Color;
+   Color low=Color.FromArgb(21,c.R,c.G,c.B);
+   tint=new LinearGradientBrush(low,low,0);
+   tint.GradientStops.Add(new GradientStop(Color.FromArgb(41,c.R,c.G,c.B),.5));
+   if(motion){
+    Loaded+=(s,e)=>{if(mounted.Add(this)&&mounted.Count==1)pulse.Start();};
+    Unloaded+=(s,e)=>{mounted.Remove(this);if(mounted.Count==0)pulse.Stop();};
+   }
+  }
+  protected override void OnRender(DrawingContext dc){
+   double w=ActualWidth,h=ActualHeight;
+   Action<double,double,double,double,double> bar=(x,y,width,height,r)=>{
+    if(width>0&&height>0)dc.DrawRoundedRectangle(tint,null,new Rect(x,y,width,height),r,r);
+   };
+   if(shape==Placeholder.Card){
+    dc.DrawRoundedRectangle(panel,null,new Rect(RenderSize),10,10);
+    double top=h-150;
+    bar(0,0,w,top-20,8);bar(12,top-42,42,42,9);
+    bar(12,top+6,w*.54,14,5);bar(12,top+28,w*.66,10,4);
+    bar(12,top+51,w-24,10,4);bar(12,top+68,w*.78,10,4);bar(12,h-44,112,32,7);
+   }else if(shape==Placeholder.Result||shape==Placeholder.Account){
+    bool account=shape==Placeholder.Account;
+    double pad=account?0:18,sz=account?30:36,left=pad+sz+12;
+    double available=w-left-(account?0:144);
+    bar(pad,(h-sz)/2,sz,sz,7);
+    bar(left,h/2-(h>60?21:13),Math.Min(141,available*.58),12,4);
+    if(h>60)bar(left,h/2-4,available,10,4);
+    bar(left,h/2+(h>60?12:5),Math.Min(185,available*.78),9,4);
+    if(!account)bar(w-112-20,h/2-16,112,32,7);
+   }else if(shape==Placeholder.Content){
+    bar(0,0,w,Math.Min(185,h*.43),9);
+    bar(0,202,w*.49,20,5);
+    for(int i=0;i<5;i++)bar(0,244+i*21,w*(i==4?.57:.96),11,4);
+    bar(0,366,128,32,7);bar(140,366,100,32,7);
+   }else if(shape==Placeholder.Sidebar){
+    for(int j=0;j<3;j++){
+     bar(0,j*90,w*.56,14,4);
+     for(int i=0;i<3;i++)bar(i*w/3,28+j*90,w/3-8,26,6);
+    }
+   }else if(shape==Placeholder.Release){
+    dc.DrawRoundedRectangle(panel,null,new Rect(RenderSize),10,10);
+    bar(16,16,w*.55,15,5);bar(w-96,17,80,10,4);bar(16,42,w*.45,10,4);bar(16,68,w*.72,10,4);
+   }else if(shape==Placeholder.Textures){
+    int cols=Math.Max(1,(int)(w/82));double cell=w/cols;
+    for(int i=0;i<cols*3;i++){
+     double x=(i%cols+.5)*cell,y=(i/cols)*88;
+     bar(x-26,y,52,52,6);bar(x-cell*.35,y+61,cell*.7,9,4);
+    }
+   }else if(shape==Placeholder.Count)bar(0,(h-10)/2,Math.Min(166,w),10,4);
+   else bar(0,0,w,h,6);
+  }
+ }
+ Skeleton Ghost(Placeholder shape,double height=double.NaN){
+  return new Skeleton(shape,height,Motion);
+ }
+ void PendingResults(StackPanel list){
+  if(!opt.linearMods){
+   var grid=ModTiles(list);
+   for(int i=0;i<12;i++){
+    var card=Put(grid,Ghost(Placeholder.Card,236));
+    card.Margin=new Thickness(4,0,4,8);
+    FitTile(card,grid,null);
+   }
+  }else{
+   for(int i=0;i<12;i++)Put(BrowserRow(list,72,false),Ghost(Placeholder.Result,72));
+  }
+ }
+
+ int browserGeneration;
+ Dictionary<string,int> classIds;
+ DateTime classExpiry;
+ readonly DateTime[] searchAllowed=new DateTime[2];
+ async Task<Answer> SearchRemote(BrowseRequest request){
+  string key=request.key;int provider=request.provider;
+  try{
+   var answer=await Work("search",browse:request);
+   if(answer.retrySeconds>0){
+    var until=DateTime.UtcNow.AddSeconds(answer.retrySeconds);
+    if(until>searchAllowed[provider])searchAllowed[provider]=until;
+    throw new Exception(answer.error);
+   }
+   if(provider==1&&answer.classIds!=null){
+    classIds=answer.classIds;classExpiry=DateTime.UtcNow.AddHours(1);
+   }
+   if(answer.items==null)throw new InvalidDataException("Missing search results. Try the request again.");
+   await Task.Run(()=>{foreach(var item in answer.items)if(item!=null)DecodeModIcon(item);});
+   if(cached.Count>=12)cached.Remove(cached.Keys.First());
+   cached[key]=answer;
+   return answer;
+  }finally{loadingMods.Remove(key);}
+ }
  readonly Dictionary<string,Task<Answer>> loadingMods=new Dictionary<string,Task<Answer>>();
  readonly Dictionary<string,Answer> cached=new Dictionary<string,Answer>();
- async void FetchMods(StackPanel list,bool front,TextBlock count=null,StackPanel pages=null){
-  var restoreOffset=returnOffset;
-  string key=opt.version+"|"+(front?"mod":CurrentKind)+(front||!curse?"|mr|":"|cf|")+(front?"0|||downloads|":offsetMods+"|"+modCategory+"|"+modSide+"|"+(queryMods==""&&modSort=="relevance"?"downloads":modSort)+"|"+queryMods);
-  if((front||section==0)&&!FabricReady){if(count!=null)count.Text="Fabric unavailable";Put(list,Word("Select 1.14 or later to browse Fabric mods.",Muted));return;}
-  if(front)Put(list,Word("Loading Fabric mods for "+opt.version+"…",Muted));
+ async void FetchMods(StackPanel list,TextBlock count,StackPanel pages){
+  libraryEntries.Clear();
+  int generation=++browserGeneration;
+  int provider=curse?1:0;
+  string service=provider==1?"CurseForge":"Modrinth";
+  var restoreOffset=view=="Mods"?returnOffset:null;
+  if(pages!=null)pages.Children.Clear();
+  list.Children.Clear();
+  if(count!=null)count.Text="";
+  var request=new BrowseRequest(this);string key=request.key;
+  if(section==0&&!FabricReady){if(count!=null)count.Text="Fabric unavailable";Put(list,Word("Select 1.14 or later to browse Fabric mods.",Muted));return;}
+
   try{
    Answer answer;
    if(!cached.TryGetValue(key,out answer)){
     Task<Answer> pending;
-    if(!loadingMods.TryGetValue(key,out pending))loadingMods[key]=pending=Work("search","","",front);
-    try{answer=await pending;}finally{loadingMods.Remove(key);}
-    if(cached.Count>12)cached.Remove(cached.Keys.First());cached[key]=answer;
-    if(!list.IsLoaded&&list.Parent==null)return;
-    if(!front&&(view!="Mods"||installed||!list.IsLoaded))return;
+    if(DateTime.UtcNow<searchAllowed[provider])throw new Exception(service+" rate limit reached.");
+    PendingResults(list);
+    pending=Results(request);
+    var countHost=count==null?null:count.Parent as Grid;
+    var hint=countHost==null?null:Put(countHost,Ghost(Placeholder.Count,24));
+    try{answer=await pending;}finally{if(hint!=null)countHost.Children.Remove(hint);}
+    if(generation!=browserGeneration)return;
    }
    if(restoreOffset.HasValue)((ScrollViewer)list.Parent).ScrollToVerticalOffset(restoreOffset.Value);
    list.Children.Clear();
    UniformGrid tiles=null;
-   if(!front){
     count.Text=answer.total.ToString("N0")+" results"+(answer.total>0?"   ·   Page "+(offsetMods/12+1)+" of "+((answer.total+11)/12):"");
     BrowserPages(pages,answer.total);
     if(!opt.linearMods&&answer.items.Length>0)tiles=ModTiles(list);
-   }
    if(answer.items.Length==0)Put(list,Word("No matching results for Minecraft "+opt.version+".",Muted));
-   foreach(var mod in answer.items.Take(front?4:12)){
+   foreach(var mod in answer.items.Take(12)){
     string path=Path.Combine(GameDir,"mods","slate-"+mod.id+".jar");
-    bool has=(front||section==0&&!curse)&&(File.Exists(path)||File.Exists(path+".disabled"));
+    bool has=section==0&&!curse&&(File.Exists(path)||File.Exists(path+".disabled"));
+    if(has)path=JarPath(path);
     if(tiles!=null){ModTile(tiles,mod,has?path:null,false);continue;}
-    var row=Put(list,new DockPanel{Height=front?54:74});
-    var button=Put(row,Btn(mod.link!=""?"external-link":PackButton(mod)=="Folder"?"folder":"download",has?"Installed":PackButton(mod),()=>{if(has)OpenMod(mod,path,null,null);else InstallMod(mod);},108,32,Raised),Dock.Right);
+    var resultRow=BrowserRow(list,72);
+    var row=Put(resultRow,new DockPanel{Margin=new Thickness(18,0,20,0)});
+    string action=has?"Installed":PackButton(mod);
+    var button=Put(row,Btn(mod.link!=""?"external-link":action=="Folder"?"folder":"download",action,()=>{if(has)OpenMod(mod,path,null,null);else InstallMod(mod);},112,SlateTokens.RowHeight,action=="Install"?Accent:Raised),Dock.Right);
     button.IsEnabled=!busy;
-    var line=new DockPanel();var mark=Put(line,ModImage(mod),Dock.Left,12);
-    var desc=Put(line,new StackPanel{VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,14,0)});
+    if(has||action=="Folder")Put(row,RemoveButton(has?path:PackPath(mod)),Dock.Right,8);
+    var line=new DockPanel();var mark=Put(line,ModImage(mod,has),Dock.Left,12);
+    var desc=Put(line,new StackPanel{VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,8,0)});
     var title=Put(desc,Txt(mod.title,14,true));
+    BindLibraryEntry(resultRow,mod,has?path:null);
     ModHit(row,line,title,mark,mod,has?path:null);
     var detail=Put(desc,Word(mod.description,Muted,13));detail.ToolTip=mod.description;
     detail.TextTrimming=TextTrimming.CharacterEllipsis;
-    if(front){
-     detail.Visibility=Visibility.Collapsed;
-     row.SizeChanged+=(s,e)=>{
-      bool roomy=e.NewSize.Width>=560;
-      detail.Visibility=roomy?Visibility.Visible:Visibility.Collapsed;
-      row.Height=roomy?74:54;
-     };
-    }
     Put(desc,Word(mod.author+"    ·    "+(mod.downloads>1000000?(mod.downloads/1e6).ToString("0.#")+"M":mod.downloads.ToString("N0"))+" downloads",Muted,12));
    }
   }catch(Exception ex){
-   if(count!=null)count.Text=curse?"CurseForge unavailable":"Modrinth unavailable";
-   list.Children.Clear();Put(list,Word(ex.Message,Muted));if(curse&&!front)Space(Put(list,Btn("external-link","Search website",()=>WebsiteSearch(queryMods),150,32,Raised)),8);Space(Put(list,Btn("refresh-cw","Retry",()=>{list.Children.Clear();FetchMods(list,front,count,pages);},90,32,Raised)),8);
+   if(generation!=browserGeneration)return;
+   if(count!=null)count.Text=service+" unavailable";
+   list.Children.Clear();Put(list,Word(ex.Message,Muted));if(curse)Space(Put(list,Btn("external-link","Search website",()=>WebsiteSearch(queryMods),150,32,Raised)),8);var retry=Space(Put(list,Btn("refresh-cw","Retry",()=>FetchMods(list,count,pages),90,32,Raised)),8);
+   RetryCountdown(retry,generation,provider);
   }
  }
- FrameworkElement ModImage(ModInfo mod){
+ async void RetryCountdown(Button retry,int generation,int provider){
+   while(generation==browserGeneration&&DateTime.UtcNow<searchAllowed[provider]){
+    retry.IsEnabled=false;
+    int seconds=Math.Max(1,(int)Math.Ceiling((searchAllowed[provider]-DateTime.UtcNow).TotalSeconds));
+    retry.Content=Txt(seconds+"s",13);
+    await Task.Delay(1000);
+   }
+   if(!retry.IsEnabled&&generation==browserGeneration){retry.Content=Txt("Retry",13);retry.IsEnabled=true;}
+ }
+ static BitmapSource DecodeModIcon(ModInfo mod){
+  if(string.IsNullOrEmpty(mod.icon))return null;
+  if(mod.decodedIcon==mod.icon)return mod.decoded;
   try{
    using(var m=new MemoryStream(Convert.FromBase64String(mod.icon))){
     var b=new BitmapImage();b.BeginInit();b.CacheOption=BitmapCacheOption.OnLoad;b.DecodePixelWidth=80;b.StreamSource=m;b.EndInit();b.Freeze();
-    return new Image{Width=36,Height=36,Source=b,Clip=new RectangleGeometry(new Rect(0,0,36,36),7,7)};
+    mod.decodedIcon=mod.icon;return mod.decoded=b;
    }
-  }catch{return Icon("box",36,Sun);}
+  }catch{return null;}
+ }
+ FrameworkElement ModImage(ModInfo mod,bool jar=false){
+  var image=DecodeModIcon(mod);
+  if(image==null)return jar?Icon("file-jar",36):Icon("box",36,Sun);
+  return new Image{Width=36,Height=36,Source=image,Clip=new RectangleGeometry(new Rect(0,0,36,36),7,7)};
  }
  void InstallMod(ModInfo mod){
   if(mod.link!=""){ModLink(mod.link);return;}
   if(CurrentKind!="mod"){DownloadContent(mod);return;}
+  string version=opt.version;
   Operation(async()=>{
+   var result=await InstallOne(mod,version);
+   if(!result.EndsWith(" canceled.")&&section==0&&(view=="Mods"||view=="Mod detail")){installed=true;view="Mods";}
+   return result;
+  },"Checking dependencies…",mod.title,()=>{
+   if(version!=opt.version||CurrentKind!="mod"){StatusNote("Return to Mods for Minecraft "+version+" to retry.");return;}
+   InstallMod(mod);
+  });
+ }
+ async Task<string> InstallOne(ModInfo mod,string version){
    var plan=await Work("plan",mod.id);
-   var message="Install these Fabric files for "+opt.version+"?\n\n"+string.Join("\n",plan.items.Select(a=>a.title))+"\n\nMods run code on your computer. Install only files you trust. This updates matching Slate-managed mods and selects Fabric.";
-   if(!Prompt("Install from Modrinth",message,"Install","download"))return "Install canceled.";
-   await Work("install",mod.id,plan.digest);opt.fabric=true;installed=true;view="Mods";
-   return "Installed "+plan.items.Length+" file(s). Changes take effect on the next launch.";
-  },"Checking required dependencies…");
+   if(canceled||version!=opt.version||section!=0||curse)return "Install canceled.";
+   if(plan.items.Length==0)throw new InvalidDataException("No compatible files found.");
+   OperationStep("Waiting for approval",false);
+   if(!ConfirmMod(mod,plan.items))return "Install canceled.";
+   OperationStep("Installing…");
+   await Work("install",mod.id,plan.digest);
+   opt.fabric=true;
+   return "Installed  ·  "+plan.items.Length+(plan.items.Length==1?" file":" files")+"  ·  Available next launch";
  }
  StackPanel LaunchPage(string caption){
   var stack=new StackPanel();SoloPanel(Put(launchBody,Card(Scroll(stack),24)),view);Space(Put(stack,Txt(caption,23,true)),0,13);return stack;
@@ -921,8 +1887,8 @@ partial class Slate {
     if(Regex.IsMatch(a.id,"^[a-fA-F0-9]{32}$"))File.Delete(Path.Combine(home,a.id+".bin"));
     if(selected)opt.account="";opt.accounts.Remove(a);feedback=loginMessage="";SaveLaunch();LaunchView(view);
    },38,32,Clear,"Remove account"),Dock.Right);
-   Put(row,Btn(selected?"check":"person",selected?"Active":"Switch",()=>{opt.account=a.id;feedback=loginMessage="";SaveLaunch();LaunchView(view);},108,32,selected?Active:Raised),Dock.Right).IsEnabled=!busy;
-   Put(row,Icon("person",18,Sun),Dock.Left,10);Put(row,Txt(a.title,15,true));
+   Put(row,Btn(selected?"check":"person",selected?"Active":"Switch",()=>SwitchPlayer(a),108,32,selected?Active:Raised),Dock.Right).IsEnabled=!busy;
+   Put(row,Head(a,22),Dock.Left,10);Put(row,Txt(a.title,15,true));
   }
   Space(Put(page,Rule()),5,16);
   Put(page,Txt("Microsoft sign-in",16,true));
@@ -950,7 +1916,7 @@ partial class Slate {
    if(!save())return;
    signingIn=true;client.IsEnabled=false;authReport="";if(authDetails!=null)authDetails.Visibility=Visibility.Collapsed;
    foreach(var b in fields.Children.OfType<Button>())b.IsEnabled=false;
-   Operation(async()=>{var a=await Work(diagnose?"diagnose":"login");opt.accounts.RemoveAll(b=>b.id==a.id);opt.accounts.Add(new Account{id=a.id,title=a.title});opt.account=a.id;return "Signed in as "+a.title;},"Opening Microsoft sign-in…");
+   Operation(async()=>{var a=await Work(diagnose?"diagnose":"login");opt.accounts.RemoveAll(b=>b.id==a.id);opt.accounts.Add(new Account{id=a.id,title=a.title});opt.account=a.id;return "Signed in as "+a.title;},"Opening Microsoft sign-in…","Microsoft account");
   };
   Action start=()=>authenticate(false);
   Space(Put(fields,Btn("person","Sign in with Microsoft",start,210,36,Accent)),0,0,8).IsEnabled=!busy;
@@ -977,14 +1943,14 @@ partial class Slate {
   if(signingIn||loginMessage==feedback&&feedback!="")loginNotice.Loaded+=(s,e)=>((TextBlock)s).BringIntoView();
  }
  void SettingsPage(){
-  var page=LaunchPage("Game settings");GameSettings(page,false);
+  var page=LaunchPage("Game settings");GameSettings(page);
   Space(Put(page,Txt("Slate",17,true)),18,6);
   LaunchLink(page,"settings","Appearance","Shared launcher and editor theme",()=>{Customize();LaunchView(view);},Sun);
-  LaunchLink(page,"folder","Instance files","Worlds, packs and logs for "+opt.version,OpenInstance,"Folder");
+  LaunchLink(page,"folder","Instance files","Worlds, packs and logs for "+opt.version,OpenInstance,GlyphInk);
  }
- void GameSettings(StackPanel page,bool compact){
-  Func<string,DockPanel> field=label=>{var row=Put(page,new DockPanel{Height=compact?44:51,LastChildFill=false});if(!compact)Put(row,Icon(label=="Maximum memory"?"layers":label=="Window size"?"panel-top":label=="Fullscreen"?"expand":"keyboard",17,Muted),Dock.Left,10);Put(row,Txt(label,14));return row;};
-  if(!compact){
+ void GameSettings(StackPanel page){
+  Func<string,DockPanel> field=label=>{var row=Put(page,new DockPanel{Height=51,LastChildFill=false});Put(row,Icon(label=="Maximum memory"?"layers":label=="Window size"?"panel-top":label=="Fullscreen"?"expand":"keyboard",17,Muted),Dock.Left,10);Put(row,Txt(label,14));return row;};
+  {
    var key=UpdateKey(opt.version);
    var banner=Space(Put(page,new Border{CornerRadius=new CornerRadius(10),Height=106,Background=B(Raised)}),0,8);
    var grid=new Grid();banner.Child=grid;
@@ -1004,11 +1970,12 @@ partial class Slate {
   Put(control,Btn("minus","",()=>set(opt.ram-512),36,30,Raised,"Less memory"));Put(control,val);Put(control,Btn("plus","",()=>set(opt.ram+512),36,30,Raised,"More memory"));set(opt.ram);
   Put(field("Window size"),PickButton(opt.width+" × "+opt.height,"panel-top",170,b=>{
    Popup(b,new[]{"854 × 480","1280 × 720","1600 × 900","1920 × 1080","2560 × 1440","3840 × 2160"}.Select(s=>ActPair(s,()=>{
-    string[] pair=s.Split('×');opt.width=int.Parse(pair[0]);opt.height=int.Parse(pair[1]);SaveLaunch();if(compact)QuickPage();else LaunchView(view);
+    string[] pair=s.Split('×');opt.width=int.Parse(pair[0]);opt.height=int.Parse(pair[1]);SaveLaunch();LaunchView(view);
    })));
   }),Dock.Right);
   SwitchControl(field("Fullscreen"),"Fullscreen",opt.fullscreen,v=>{opt.fullscreen=v;SaveLaunch();});
-  if(!compact)SwitchControl(field("Right Shift in windowed Minecraft"),"Right Shift menu",opt.overlay,v=>{opt.overlay=v;SaveLaunch();});
+  if(ClientSupported(opt))SwitchControl(field("Slate Client   ·   Right Shift"),"Slate Client",opt.clientHud,v=>{opt.clientHud=v;SaveLaunch();LaunchView(view);});
+  else Space(Put(page,Word("Slate Client requires Fabric 1.21.6.",Muted,12)),8);
   Space(Put(page,Word("Game settings take effect on your next launch.",Muted,12)),8);
  }
 
@@ -1029,7 +1996,8 @@ partial class Slate {
   public Point? iconStart,titleStart;
   public ModProjectInfo project;
   public int page,photo;
-  public bool onlyCurrent;public string[] compatible;
+  public bool onlyCurrent,artReady;public string[] compatible;
+  public readonly HashSet<string> requested=new HashSet<string>();
   public Dictionary<int,ModBuild[]> builds=new Dictionary<int,ModBuild[]>();
   public Dictionary<string,BitmapSource> pictures=new Dictionary<string,BitmapSource>();
   public double offset;
@@ -1049,6 +2017,7 @@ partial class Slate {
   return char.ToUpperInvariant(name[0])+name.Substring(1).Replace('_',' ');
  }
  static string ModFileName(string path){
+  path=JarBase(path);
   var file=Path.GetFileName(path);
   try{
    string note=Path.ChangeExtension(path,"txt");
@@ -1065,55 +2034,260 @@ partial class Slate {
   if(modCache.TryGetValue(id,out p))return new ModInfo{id=id,title=p.title,description=p.description,downloads=p.downloads,icon=p.icon};
   return new ModInfo{id=id,title=ModFileName(path)};
  }
- void ModToggle(DockPanel row,string path,Action redraw,Action<bool> changed){
-  bool initial=File.Exists(path);
-  SwitchControl(row,"Enable "+ModFileName(path),initial,on=>{
-   try{
-    if(busy)throw new IOException("Wait for the launcher task to finish.");
-    string from=on?path+".disabled":path,to=on?path:path+".disabled";
-    if(File.Exists(to))throw new IOException("Both enabled and disabled copies exist. Check the mods folder.");
-    File.Move(from,to);
-    changed(on);
-   }catch(Exception ex){redraw();NoticeDialog("Could not change this mod. "+ex.Message);}
-  });
-  ((Button)row.Children[row.Children.Count-1]).IsEnabled=!busy;
+ static string LocalCaption(ModInfo mod,string path){
+  string file=ModFileName(path);
+  string caption=mod.id==""?"Local JAR":mod.title==file?"Modrinth":file;
+  return (path!=JarBase(path)?"Disabled  ·  ":"")+caption;
  }
- void LocalMods(StackPanel list,Action refresh,bool grid=false){
+ sealed class LibraryEntry {
+  public Grid surface;
+  public Border highlight;
+  public ModInfo project;
+  public string path,title;
+  public bool directory,selected;
+ }
+ readonly List<LibraryEntry> libraryEntries=new List<LibraryEntry>();
+ void SelectEntry(LibraryEntry item,bool selected){
+  if(item.selected==selected)return;
+  item.selected=selected;
+  Glide(item.highlight,OpacityProperty,selected?1:0,SlateTokens.Hover);
+ }
+ void ClearLibrarySelection(){
+  foreach(var item in libraryEntries)SelectEntry(item,false);
+ }
+ void BindLibraryEntry(Grid surface,ModInfo mod,string path){
+  if(path==null&&mod!=null&&section!=0&&PackButton(mod)=="Folder")path=PackPath(mod);
+  var item=new LibraryEntry{surface=surface,project=mod,path=path,directory=path!=null&&Directory.Exists(path),
+   title=mod==null?Path.GetFileName(path):mod.title};
+  libraryEntries.Add(item);
+  var highlight=item.highlight=Put(surface,new Border{IsHitTestVisible=false,CornerRadius=new CornerRadius(10),
+   Background=PromptTint(Accent,.12),BorderBrush=PromptTint(Accent,.72),BorderThickness=new Thickness(1),Opacity=0});
+  Panel.SetZIndex(highlight,2);
+  surface.Focusable=true;KeyboardNavigation.SetIsTabStop(surface,false);
+  surface.PreviewMouseLeftButtonDown+=(s,e)=>{
+   if((Keyboard.Modifiers&ModifierKeys.Control)==0)return;
+   e.Handled=true;surface.Focus();SelectEntry(item,!item.selected);
+  };
+  surface.PreviewMouseRightButtonUp+=(s,e)=>{
+   e.Handled=true;surface.Focus();LibraryMenu(item).IsOpen=true;
+  };
+  surface.PreviewKeyDown+=(s,e)=>{
+   if(e.Key==Key.Escape){ClearLibrarySelection();e.Handled=true;}
+   else if(e.Key==Key.A&&Keyboard.Modifiers==ModifierKeys.Control){
+    foreach(var entry in libraryEntries)SelectEntry(entry,true);
+    e.Handled=true;
+   }
+  };
+ }
+ ContextMenu LibraryMenu(LibraryEntry item){
+  if(!item.selected)ClearLibrarySelection();
+  var group=item.selected?libraryEntries.Where(x=>x.selected).ToArray():new[]{item};
+  var menu=new Dictionary<string,Action>();
+  int count=group.Length;
+  string suffix=count==1?"":"    "+count;
+  if(count==1&&item.project!=null&&(!installed||section==0)){
+   menu[item.project.link!=""?"Open project":section==0&&item.path!=null?"Preferences":"View details"]=
+    ()=>OpenMod(item.project,section==0?item.path:null,null,null);
+  }
+  if(group.All(x=>x.path==null&&x.project!=null&&x.project.link=="")){
+   menu[(section>=3?"Download":"Install")+suffix]=()=>{
+    if(count==1)InstallMod(item.project);else InstallSelection(group);
+   };
+  }
+  var local=group.Where(x=>x.path!=null).ToArray();
+  if(local.Length==count){
+   if(count==1)menu["Show in folder"]=()=>RevealLibraryFile(item.path);
+   else menu["Open folder"]=ShowContentFolder;
+   menu[(count==1?"Copy path":"Copy paths")+suffix]=()=>CopyLibrary(group.Select(x=>x.path));
+  }
+  menu[(count==1?"Copy name":"Copy names")+suffix]=()=>CopyLibrary(group.Select(x=>x.title));
+  if(group.All(x=>x.project!=null&&x.project.id!=""))
+   menu[(count==1?"Copy link":"Copy links")+suffix]=()=>CopyLibrary(group.Select(x=>x.project.link!=""?x.project.link:"https://modrinth.com/"+kinds[section]+"/"+x.project.id));
+  if(count<libraryEntries.Count)menu["Select all"]=()=>{foreach(var x in libraryEntries)SelectEntry(x,true);};
+  if(item.selected)menu["Clear selection"]=ClearLibrarySelection;
+  int category=section;
+  if(local.Length==count)menu[(count==1?"Remove "+LibraryKind(category):"Remove selected")+suffix]=()=>RemoveLibrary(group,category);
+  var popup=MakeMenu(item.surface,menu);
+  popup.MinWidth=202;popup.Placement=PlacementMode.MousePoint;popup.VerticalOffset=0;
+  return popup;
+ }
+ void CopyLibrary(IEnumerable<string> lines){
+  try{Clipboard.SetText(string.Join(Environment.NewLine,lines));}
+  catch(Exception e){Announce("Could not copy",e.Message,NoticeState.Error);}
+ }
+ void InstallSelection(LibraryEntry[] group){
+  int target=section;string version=opt.version;
+  var selected=group.Select(x=>x.project).ToArray();
+  var ids=selected.Select(x=>x.id).ToArray();
+  string verb=target>=3?"Download":"Install";
+  Func<bool> active=()=>!canceled&&section==target&&opt.version==version&&!curse&&!installed&&landing!=null;
+  Operation(async()=>{
+   if(target==0){
+    var plan=await Work("plan",ids[0],projects:ids);
+    if(!active())return "Install canceled.";
+    OperationStep("Waiting for approval",false);
+    if(!ConfirmSelection(selected,plan.items,target)||!active())return "Install canceled.";
+    OperationStep("Installing…");
+    await Work("install",ids[0],plan.digest,projects:ids);
+    opt.fabric=true;
+    if(view=="Mods"&&section==target)installed=true;
+    return "Installed "+ids.Length+" mods  ·  "+plan.items.Length+" files";
+   }
+   var plans=new List<Answer>();
+   foreach(string id in ids){
+    if(!active())return verb+" canceled.";
+    OperationStep("Checking releases…  "+(plans.Count+1)+" of "+ids.Length);
+    plans.Add(await Work("packplan",id));
+   }
+   if(!active())return verb+" canceled.";
+   var files=plans.Select((p,i)=>new ModInfo{id=ids[i],title=p.title}).ToArray();
+   OperationStep("Waiting for approval",false);
+   if(!ConfirmSelection(selected,files,target))return verb+" canceled.";
+   int done=0;
+   foreach(var plan in plans){
+    if(!active())return done+" of "+ids.Length+" saved. Remaining downloads canceled.";
+    committing=false;
+    OperationStep("Downloading…  "+(done+1)+" of "+ids.Length);
+    try{await Work("packdownload",ids[done],plan.digest);}
+    catch(Exception ex){throw new IOException(done+" of "+ids.Length+" saved. "+selected[done].title+" · "+ex.Message,ex);}
+    done++;
+   }
+   return "Saved "+done+" "+titles[target].ToLowerInvariant();
+  },target==0?"Checking dependencies…":"Checking compatible releases…",verb+" "+titles[target].ToLowerInvariant());
+ }
+ static string LibraryKind(int category){return new[]{"mod","resource pack","shader","data pack","modpack"}[category];}
+ void RevealLibraryFile(string path){
+  try{
+   if(!File.Exists(path)&&!Directory.Exists(path))throw new IOException("This item is no longer in this folder.");
+   Process.Start("explorer.exe","/select,\""+path+"\"");
+  }catch(Exception e){Announce("Show in folder",e.Message,NoticeState.Error);}
+ }
+ void LibraryActions(DockPanel row,string path,bool split){
+  Put(row,Btn("folder","",()=>RevealLibraryFile(path),32,32,Clear,"Show in folder",16),Dock.Right);
+  Put(row,RemoveButton(path),split?Dock.Left:Dock.Right,4);
+ }
+ Button RemoveButton(string path){
+  int category=section;
+  var item=new LibraryEntry{path=path,directory=Directory.Exists(path)};
+  return Btn("trash-2","",()=>RemoveLibrary(new[]{item},category),32,32,Clear,"Remove "+LibraryKind(category),16);
+ }
+ sealed class LibraryMove {
+  public string source,saved;
+  public bool directory;
+  public void Move(bool restore){
+   string from=restore?saved:source,to=restore?source:saved;
+   if(directory)Directory.Move(from,to);else File.Move(from,to);
+  }
+ }
+ static void MoveLibrary(List<LibraryMove> moves,bool restore){
+  foreach(var move in moves){
+   var destination=restore?move.source:move.saved;
+   if(File.Exists(destination)||Directory.Exists(destination))throw new IOException("Already exists: "+Path.GetFileName(destination));
+  }
+  int done=0;
+  try{foreach(var move in moves){move.Move(restore);done++;}}
+  catch{
+   var failures=new List<string>();
+   while(done>0){
+    var moved=moves[--done];
+    try{moved.Move(!restore);}catch(Exception e){failures.Add(e.Message);}
+   }
+   if(failures.Count>0)throw new IOException("Rollback incomplete. "+string.Join(" ",failures));
+   throw;
+  }
+ }
+ void RemoveLibrary(LibraryEntry[] group,int category){
+  if(busy){Announce("Mods","Wait for the current task to finish.",NoticeState.Info);return;}
+  if(category!=section||group.Length==0)return;
+  string folder=BrowserFolder,kind=LibraryKind(category);
+  bool mod=category==0,many=group.Length>1;
+  var trash=Path.Combine(GameDir,".slate-trash",Guid.NewGuid().ToString("N"));
+  var moves=new List<LibraryMove>();
+  var paths=new HashSet<string>(group.Select(x=>x.path),StringComparer.OrdinalIgnoreCase);
+  var projects=new List<ModInfo>();
+  var files=new List<ModInfo>();
+  try{
+   foreach(var item in group){
+    string path=item.path,name=Path.GetFileName(path);
+    if(!string.Equals(Path.GetDirectoryName(Path.GetFullPath(path)),Path.GetFullPath(folder),StringComparison.OrdinalIgnoreCase)||
+       (mod?(item.directory||!Regex.IsMatch(name,@"\.jar(\.disabled)?$",RegexOptions.IgnoreCase)):
+       !item.directory&&!name.EndsWith(category==4?".mrpack":".zip",StringComparison.OrdinalIgnoreCase)))throw new IOException("Refresh the library and try again.");
+    string title=mod?ModFileName(path):name;
+    var info=item.project??(mod?LocalInfo(JarBase(path)):null)??cached.Where(pair=>pair.Key.Contains("|"+kinds[category]+"|mr|")).SelectMany(pair=>pair.Value.items)
+     .FirstOrDefault(m=>string.Equals("slate-"+m.id+(mod?".jar":category==4?".mrpack":".zip"),mod?JarBase(name):name,StringComparison.OrdinalIgnoreCase));
+    var project=new ModInfo{id=name,title=info==null||string.IsNullOrWhiteSpace(info.title)?title:info.title,icon=info==null?"":info.icon};
+    var file=new ModInfo{id=name,title=title};
+    if(projects.Count<8&&!item.directory){
+     if(mod&&(group.Length==1||string.IsNullOrEmpty(project.icon))){
+      var local=new ModSelection{info=project,jar=path};
+      ReadJarDetails(local);file.number=local.localVersion;
+     }else if(!mod&&string.IsNullOrEmpty(project.icon)){
+      try{
+       using(var archive=System.IO.Compression.ZipFile.OpenRead(path)){
+        var entry=archive.GetEntry("pack.png");
+        if(entry!=null&&entry.Length>0&&entry.Length<=1000000){
+         using(var stream=entry.Open())using(var bytes=new MemoryStream()){stream.CopyTo(bytes);project.icon=Convert.ToBase64String(bytes.ToArray());}
+        }
+       }
+      }catch(InvalidDataException){}catch(IOException){}catch(UnauthorizedAccessException){}
+     }
+    }
+    projects.Add(project);files.Add(file);
+    moves.Add(new LibraryMove{source=path,saved=Path.Combine(trash,name),directory=item.directory});
+    if(mod&&Regex.IsMatch(name,@"^slate-[a-zA-Z0-9_-]{1,80}\.jar(\.disabled)?$")){
+     string note=Path.ChangeExtension(JarBase(path),"txt"),other=path==JarBase(path)?path+".disabled":JarBase(path);
+     if(File.Exists(note)&&(!File.Exists(other)||paths.Contains(other))&&paths.Add(note))
+      moves.Add(new LibraryMove{source=note,saved=Path.Combine(trash,Path.GetFileName(note))});
+    }
+   }
+   string subject=many?group.Length+" items":projects[0].title;
+   if(!ConfirmSelection(projects.ToArray(),files.ToArray(),category,group))return;
+   Directory.CreateDirectory(trash);
+   MoveLibrary(moves,false);
+   if(view=="Mod detail")ModBack();else RefreshBrowser();
+   var notice=new Bulletin(this,many?"Items removed":Friendly(kind)+" removed");
+   notice.Set(subject,NoticeState.Success,"Undo",()=>{
+    if(busy){Announce("Mods","Wait for the current task to finish.",NoticeState.Info);return;}
+    try{
+     MoveLibrary(moves,true);notice.Dismiss();
+     if(folder==BrowserFolder&&(view=="Mods"||view=="Home"))RefreshBrowser();
+    }catch(Exception ex){Announce("Could not restore selection",ex.Message,NoticeState.Error);}
+   });
+  }catch(Exception ex){Announce("Could not remove selection",ex.Message,NoticeState.Error);}
+ }
+ void LocalMods(StackPanel list,bool grid=false){
   var folder=Path.Combine(GameDir,"mods");Directory.CreateDirectory(folder);
-  if(quick!=null)Put(list,Txt("Mods   ·   "+opt.version,17,true));
-  bool quickList=quick!=null;
-  Space(Put(list,Word(quickList?"Changes apply on the next Fabric launch.":"Select a mod for preferences. Changes apply on the next Fabric launch.",Muted)),4,10);
-  var paths=Directory.GetFiles(folder).Where(p=>Regex.IsMatch(p,@"\.jar(\.disabled)?$",RegexOptions.IgnoreCase)).Select(JarBase).OrderBy(ModFileName).ToList();
+  Space(Put(list,Word("Select a mod for preferences. Changes apply on the next Fabric launch.",Muted)),4,10);
+  var paths=Directory.GetFiles(folder).Where(p=>Regex.IsMatch(p,@"\.jar(\.disabled)?$",RegexOptions.IgnoreCase)).OrderBy(ModFileName).ToList();
   if(paths.Count==0)Space(Put(list,Word("No mods installed for this version.",Muted)),12);
   var tiles=grid&&paths.Count>0?ModTiles(list):null;
   foreach(string file in paths){
    string path=file;
-   var mod=LocalInfo(path);
+   var mod=LocalInfo(JarBase(path));
    if(tiles!=null){ModTile(tiles,mod,path,true);continue;}
-   var row=Put(list,new DockPanel{Height=quickList?47:64});
-   var status=Word("",Muted,12);
-   Action<bool> update=on=>{status.Text=on?"Enabled":"Disabled";status.Foreground=B(on?Green:Muted);};
-   update(File.Exists(path));
-   ModToggle(row,path,refresh,update);
-   Space(Put(row,status,Dock.Right),0,0,6,10);
+   var item=BrowserRow(list);
+   var row=Put(item,new DockPanel{Margin=new Thickness(14,0,16,0)});
+   LibraryActions(row,path,false);
    var line=new DockPanel();
-   var mark=Put(line,ModImage(mod),Dock.Left,12);
+   var mark=Put(line,ModImage(mod,true),Dock.Left,12);
    var labels=Put(line,new StackPanel{VerticalAlignment=VerticalAlignment.Center});
    var name=Put(labels,Txt(mod.title,14,true));
-   if(!quickList)Space(Put(labels,Word(mod.id==""?"Local JAR":ModFileName(path),Muted,12)),3);
-   if(quickList)Put(row,line);
-   else ModHit(row,line,name,mark,mod,path);
+   Space(Put(labels,Word(LocalCaption(mod,path),Muted,12)),3);
+   BindLibraryEntry(item,mod,path);
+   ModHit(row,line,name,mark,mod,path);
   }
  }
  void ModHit(DockPanel parent,DockPanel line,TextBlock name,FrameworkElement mark,ModInfo mod,string path){
   var hit=Put(parent,Btn("","",()=>OpenMod(mod,path,mark,name),double.NaN,double.NaN,Clear,
    (path==null?"View ":"Preferences for ")+mod.title));
-  hit.Content=line;hit.Padding=new Thickness(0);hit.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+  ((UI.MotionButton)hit).Quiet=true;
+  OnIntent(hit,()=>WarmProject(mod),260);
+  hit.Content=line;hit.Padding=new Thickness(0);hit.ToolTip=null;hit.HorizontalContentAlignment=HorizontalAlignment.Stretch;
   hit.VerticalContentAlignment=VerticalAlignment.Center;hit.Tag=mod;
  }
  void OpenMod(ModInfo mod,string jar,FrameworkElement mark,FrameworkElement name){
   if(mod.link!=""){ModLink(mod.link);return;}
-  var selection=new ModSelection{info=mod,origin=view,jar=jar,tab=jar==null?"Description":"Preferences"};
+  var selection=new ModSelection{info=mod,origin="Mods",jar=jar,tab=jar==null?"Description":"Preferences"};
   if(mark!=null&&mark.IsLoaded){
    selection.iconStart=mark.PointToScreen(new Point());selection.titleStart=name.PointToScreen(new Point());
    for(DependencyObject p=mark;p!=null;p=VisualTreeHelper.GetParent(p)){
@@ -1134,13 +2308,13 @@ partial class Slate {
    var scale=new ScaleTransform();var move=new TranslateTransform();
    var transforms=new TransformGroup();transforms.Children.Add(scale);transforms.Children.Add(move);
    item.RenderTransform=transforms;
-   Glide(scale,ScaleTransform.ScaleXProperty,ratio,1,0,285);Glide(scale,ScaleTransform.ScaleYProperty,ratio,1,0,285);
-   Glide(move,TranslateTransform.XProperty,start.X,0,0,285);Glide(move,TranslateTransform.YProperty,start.Y,0,0,285);
+   Glide(scale,ScaleTransform.ScaleXProperty,ratio,1,0,SlateTokens.Window);Glide(scale,ScaleTransform.ScaleYProperty,ratio,1,0,SlateTokens.Window);
+   Glide(move,TranslateTransform.XProperty,start.X,0,0,SlateTokens.Window);Glide(move,TranslateTransform.YProperty,start.Y,0,0,SlateTokens.Window);
   };
  }
  static void ReadJarDetails(ModSelection selected){
   try{
-   using(var archive=System.IO.Compression.ZipFile.OpenRead(JarPath(selected.jar))){
+   using(var archive=System.IO.Compression.ZipFile.OpenRead(selected.jar)){
     var entry=archive.GetEntry("fabric.mod.json");if(entry==null||entry.Length>524288)return;
     Dictionary<string,object> manifest;
     using(var r=new StreamReader(entry.Open()))manifest=Runner.Json().Deserialize<Dictionary<string,object>>(r.ReadToEnd());
@@ -1199,27 +2373,20 @@ partial class Slate {
     if(e.Key==Key.Escape){e.Handled=true;dialog.Close();}
     if(e.Key==Key.S&&Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;save();}
    };
-   dialog.Loaded+=(s,e)=>{PickerZoom((FrameworkElement)dialog.Content,.965,165);editor.Focus();};
+   dialog.Loaded+=(s,e)=>{PickerZoom((FrameworkElement)dialog.Content,.965,SlateTokens.Window);editor.Focus();};
    dialog.ShowDialog();
   }catch(Exception ex){NoticeDialog(ex.Message);}
  }
  void ModPreferences(StackPanel list,ModSelection selected){
   string path=selected.jar;
   var row=Put(list,new DockPanel{Height=36});
-  var state=Txt("",16,true);
-  Action<bool> update=on=>state.Text=on?"Enabled":"Disabled";
-  update(File.Exists(path));
-  ModToggle(row,path,()=>{list.Children.Clear();ModPreferences(list,selected);},update);
-  Put(row,state);
-  Put(list,ModText("Changes apply on the next Fabric launch. Disabling a dependency can affect other mods.",Muted));
-  Space(Put(list,Rule(false)),15,14);
-  Put(list,Txt("Installed file",15,true));
+  LibraryActions(row,path,false);
+  Put(row,Txt("Installed file",15,true));
   Space(Put(list,ModText(ModFileName(path),Ink)),7,4);
   var summary=new[]{selected.localId,selected.localVersion,"Minecraft "+opt.version}.Where(n=>n!="");
   Put(list,ModText(string.Join("   ·   ",summary),Muted));
   if(selected.localDescription!="")Space(Put(list,ModText(selected.localDescription,Muted)),10,0);
-  var links=Space(Put(list,Row()),12,18);
-  Put(links,Btn("folder","Mods folder",()=>Process.Start("explorer.exe","/select,\""+JarPath(path)+"\""),132,32,Raised));
+  Space(Put(list,Rule(false)),16,16);
   Put(list,Txt("Configuration",15,true));
   var config=Path.Combine(GameDir,"config");
   Func<string,string> normalize=s=>Regex.Replace(s.ToLowerInvariant(),"[^a-z0-9]","");
@@ -1243,12 +2410,14 @@ partial class Slate {
  }
  void ModLink(string url){
   string target=SecureModLink(url);
-  if(target!=null)try{Process.Start(target);}catch(Exception ex){StatusNote(ex.Message);}
+  if(target!=null)try{Process.Start(target);}catch(Exception ex){StatusNote(ex.Message,true);}
  }
  void ModParagraph(StackPanel list,string text,int size,bool heading){
   var block=Space(Put(list,ModText("",heading?Ink:"ControlText",size)),heading?14:2,heading?7:5);
   if(heading)block.FontWeight=FontWeights.SemiBold;
   block.LineHeight=size*1.48;
+  // Parse links inside an emphasized paragraph before handing the text to the inline renderer.
+  text=Regex.Replace(text,@"\*\*([^*\n]*\[[^\]\n]+\]\(https://[^\s)]+\)[^*\n]*)\*\*","$1");
   int offset=0;
   foreach(Match m in Regex.Matches(text,@"\[([^\]\n]{1,300})\]\((https://[^\s)]+)\)|\*\*(.+?)\*\*|`([^`]+)`|(https://[^\s<>]+)")){
    if(m.Index>offset)block.Inlines.Add(text.Substring(offset,m.Index-offset));
@@ -1264,6 +2433,8 @@ partial class Slate {
   if(offset<text.Length)block.Inlines.Add(text.Substring(offset));
  }
  void ModDocument(StackPanel list,ModSelection selection,string source,bool banner){
+  source=Regex.Replace(source,@"\[!\[([^\]\n]*)\]\(https://[^\s)]+\)\]\((https://[^\s)]+)\)",m=>
+   "["+(m.Groups[1].Length>0?m.Groups[1].Value:"View link")+"]("+m.Groups[2].Value+")");
   var text=Regex.Replace(source,@"!\[([^\]\n]*)\]\((https://[^\s)]+)\)",m=>{
    string alt=m.Groups[1].Value,url=m.Groups[2].Value;
    if(alt.Equals("Divider",StringComparison.OrdinalIgnoreCase))return "\n---\n";
@@ -1292,7 +2463,7 @@ partial class Slate {
   }
  }
  async void ModPicture(StackPanel list,ModSelection selection,string url,string title,int maxHeight){
-  var frame=Space(Put(list,new Border{Height=76,Background=B(Raised),CornerRadius=new CornerRadius(9),Child=Word("   Loading image…",Muted)}),0,12);
+  var frame=Space(Put(list,new Border{Height=maxHeight,Background=B(Raised),CornerRadius=new CornerRadius(9),Child=Ghost(Placeholder.Image)}),0,12);
   try{
    BitmapSource bmp;
    if(!selection.pictures.TryGetValue(url,out bmp)){
@@ -1304,10 +2475,16 @@ partial class Slate {
     if(selection.pictures.Count>=6)selection.pictures.Clear();
     selection.pictures[url]=bmp;
    }
+   // Use a wide description image when the project does not supply gallery photos.
+   if(maxHeight==185&&!selection.artReady&&selection.project!=null&&selection.project.gallery.Length==0&&
+      string.IsNullOrEmpty(selection.info.cover)&&bmp.PixelWidth>=480&&bmp.PixelHeight>=150&&projectArt!=null&&chosenMod==selection){
+    projectArt.Background=new ImageBrush(bmp){Stretch=Stretch.UniformToFill};
+    selection.artReady=true;Glide(projectArt,OpacityProperty,1,SlateTokens.Backdrop);
+   }
    frame.Child=null;frame.Background=new ImageBrush(bmp){Stretch=Stretch.Uniform};
    Action resize=()=>frame.Height=Math.Min(maxHeight,Math.Max(50,frame.ActualWidth*bmp.PixelHeight/bmp.PixelWidth));
    frame.SizeChanged+=(s,e)=>{if(e.WidthChanged)resize();};resize();frame.ToolTip=title;
-   frame.Cursor=Cursors.Hand;frame.MouseLeftButtonUp+=(s,e)=>ModLink(url);Arrive(frame,0,5,0,160);
+   frame.Cursor=Cursors.Hand;frame.MouseLeftButtonUp+=(s,e)=>ModLink(url);Arrive(frame,0,5,0,SlateTokens.Selection);
   }catch{frame.Height=36;frame.Child=Btn("external-link","View image",()=>ModLink(url),146,32,Clear);}
  }
  void ModChips(StackPanel panel,IEnumerable<string> labels){
@@ -1335,7 +2512,7 @@ partial class Slate {
    Put(row,Word(Friendly(support),Muted),Dock.Right);
    Put(row,Txt(env,13));
   }
-  Space(Put(side,Rule(false)),10,12);
+  Put(side,new Border{Height=18});
   Put(side,Word("Updated   "+p.updated,Muted));
   Space(Put(side,ModText("License   "+p.license,Muted)),6,12);
   Put(side,Btn("external-link","Open on Modrinth",()=>ModLink("https://modrinth.com/"+CurrentKind+"/"+p.id),172,34,Raised));
@@ -1352,12 +2529,12 @@ partial class Slate {
   Put(filter,Btn("layers","All releases",()=>{selection.page=0;selection.onlyCurrent=false;redraw();},126,32,filtered?Clear:Active),Dock.Left,6);
   Put(filter,Btn("filter",(CurrentKind=="mod"?"Fabric ":"Minecraft ")+opt.version,()=>{selection.page=0;selection.onlyCurrent=true;redraw();},150,32,filtered?Active:Clear));
   if(filtered&&selection.compatible==null){
-   var loading=Put(list,Word("Checking compatible releases…",Muted));
+   var loading=Put(list,Ghost(Placeholder.Release,100));
    try{
     var matches=await Work("modcompatible",p.id);
     if(chosenMod!=selection)return;
-    selection.compatible=matches.compatible;list.Children.Remove(loading);
-   }catch(Exception ex){loading.Text=ex.Message;Put(list,Btn("refresh-cw","Retry",redraw,90,32,Raised));return;}
+    selection.compatible=matches.compatible??new string[0];list.Children.Remove(loading);
+   }catch(Exception ex){list.Children.Remove(loading);Put(list,ModText(ex.Message,Muted));Put(list,Btn("refresh-cw","Retry",redraw,90,32,Raised));return;}
   }
   var ids=filtered?selection.compatible:p.versions;
   int cacheKey=filtered?-page-1:page;
@@ -1371,14 +2548,15 @@ partial class Slate {
   try{
    ModBuild[] builds;
    if(!selection.builds.TryGetValue(cacheKey,out builds)){
-    Put(rows,Word("Loading releases…",Muted));
+    for(int i=0;i<4;i++)Space(Put(rows,Ghost(Placeholder.Release,100)),0,8);
     var result=await Work("modreleases",p.id,string.Join(",",ids.Skip(page*12).Take(12)));
     if(chosenMod!=selection)return;
-    builds=result.builds;selection.builds[cacheKey]=builds;rows.Children.Clear();
+    builds=result.builds??new ModBuild[0];selection.builds[cacheKey]=builds;rows.Children.Clear();
    }
+   if(builds.Length==0)Put(rows,Word("No releases found on this page.",Muted));
    foreach(var v in builds){
     var item=new StackPanel();
-    Space(Put(rows,Card(item,13,Raised)),0,9);
+    Space(Put(rows,new Border{Child=item,Padding=new Thickness(16,12,16,12),Background=B(Raised),CornerRadius=new CornerRadius(Palette.Size("PanelRadius"))}),0,8);
     var head=Put(item,new DockPanel());
     Put(head,Word(v.date,Muted,12),Dock.Right);
     var title=Put(head,Txt(v.title,15,true));title.ToolTip=v.title;
@@ -1403,16 +2581,18 @@ partial class Slate {
   if(selection.jar!=null)ReadJarDetails(selection);
   var shell=Put(launchBody,new DockPanel());
   var header=new DockPanel();
-  Space(Put(shell,Card(header,16),Dock.Top),0,Gap);
-  var nav=Space(Put(header,new DockPanel(),Dock.Top),0,9);
+  Space(Put(shell,header,Dock.Top),8,22,20,20);
+  Arrive(header,0,5,0,SlateTokens.Selection);
+  var nav=Space(Put(header,new DockPanel(),Dock.Top),0,8);
   Put(nav,Btn("left",selection.origin=="Home"?"Home":installed?"Installed":"Discover",ModBack,112,28,Clear),Dock.Left);
   Put(nav,Word("Minecraft "+opt.version+"   ·   "+(opt.fabric?"Fabric":"Vanilla"),Muted,12),Dock.Right).HorizontalAlignment=HorizontalAlignment.Right;
   var content=Put(header,new DockPanel());
   var mark=Put(content,new Border{Width=72,Height=72},Dock.Left,16);
-  Action icon=()=>{var image=ModImage(mod);image.Width=image.Height=72;image.Clip=new RectangleGeometry(new Rect(0,0,72,72),13,13);mark.Child=image;};
+  Action icon=()=>{var image=ModImage(mod,selection.jar!=null);image.Width=image.Height=72;image.Clip=new RectangleGeometry(new Rect(0,0,72,72),13,13);mark.Child=image;};
   icon();
   if(selection.jar==null){
-   Put(content,Btn(PackButton(mod)=="Folder"?"folder":"download",PackButton(mod),()=>InstallMod(mod),117,38,Accent),Dock.Right).IsEnabled=!busy;
+   if(PackButton(mod)=="Folder")LibraryActions(content,PackPath(mod),false);
+   else Put(content,Btn("download",PackButton(mod),()=>InstallMod(mod),117,38,Accent),Dock.Right).IsEnabled=!busy;
   }else{
    var badge=Put(content,Row(),Dock.Right);
    badge.VerticalAlignment=VerticalAlignment.Center;
@@ -1420,11 +2600,11 @@ partial class Slate {
   }
   var labels=Space(Put(content,new StackPanel{VerticalAlignment=VerticalAlignment.Center}),0,0,0,14);
   var title=Put(labels,Txt(mod.title,25,true));title.HorizontalAlignment=HorizontalAlignment.Left;
-  var description=Space(Put(labels,ModText(mod.description==""?selection.localDescription:mod.description,Muted)),3,7);
+  var description=Space(Put(labels,ModText(mod.description==""?selection.localDescription:mod.description,"ControlText")),3,7);
   var stats=Put(labels,Row());
   Action metrics=()=>{
    stats.Children.Clear();
-   if(mod.author!="")Put(stats,Word(mod.author,Muted,12),Dock.Left,18);
+   if(mod.author!="")Put(stats,Word(mod.author,"ControlText",12),Dock.Left,18);
    if(mod.downloads>0||selection.project!=null){
     Put(stats,Icon("download",14,Accent),Dock.Left,6);
     Put(stats,Word(NiceNumber(mod.downloads)+" downloads",Ink,12),Dock.Left,18).ToolTip=mod.downloads.ToString("N0");
@@ -1436,11 +2616,11 @@ partial class Slate {
   };
   metrics();LiftMod(mark,selection.iconStart,.5);LiftMod(title,selection.titleStart,.56);
   selection.iconStart=selection.titleStart=null;
-  var side=new StackPanel();var sideBox=Space(Put(shell,Card(Scroll(side),16),Dock.Right),0,0,Gap);
+  var side=new StackPanel();var sideBox=Space(Put(shell,Scroll(side),Dock.Right),6,16,24,18);
   sideBox.Width=246;
-  var center=new DockPanel();var centerBox=Put(shell,Card(center,15));
+  var center=new DockPanel();var centerBox=Space(Put(shell,center),0,16,18,0);
   var tabs=Space(Put(center,Row(),Dock.Top),0,10);
-  Space(Put(center,Rule(false),Dock.Top),0,10);
+  tabs.Margin=new Thickness(0,0,0,16);
   var viewport=Put(center,Scroll(new StackPanel()));
   ModSidebar(side,selection);
   Arrive(sideBox,12,0,45);Arrive(centerBox,0,13,50);
@@ -1454,12 +2634,11 @@ partial class Slate {
    foreach(var tab in new[]{"Preferences","Description","Gallery","Changelog","Versions"}){
     if(tab=="Preferences"&&selection.jar==null||tab!="Preferences"&&!managed||tab=="Gallery"&&(p==null||p.gallery.Length==0))continue;
     string name=tab;
-    var button=Put(tabs,Btn("",name,()=>{if(selection.tab!=name){selection.tab=name;display();}},double.NaN,32,name==selection.tab?Active:Clear),Dock.Left,3);
-    button.Padding=new Thickness(10,0,10,0);
+    Put(tabs,LibraryTab("",name,name==selection.tab,()=>{if(selection.tab!=name){selection.tab=name;display();}}),Dock.Left,SlateTokens.Unit);
    }
    if(selection.tab=="Preferences")ModPreferences(list,selection);
    else if(p==null){
-    Put(list,ModText(failure??"Loading project from Modrinth…",Muted));
+    if(failure==null)Put(list,Ghost(Placeholder.Content,408));else Put(list,ModText(failure,Muted));
     if(failure!=null)Space(Put(list,Btn("refresh-cw","Retry",()=>LaunchView("Mod detail"),90,32,Raised)),12);
    }else if(selection.tab=="Description"){
     ModDocument(list,selection,string.IsNullOrWhiteSpace(p.body)?p.description:p.body,true);
@@ -1470,24 +2649,24 @@ partial class Slate {
     Put(controls,Txt((selection.photo+1)+" / "+p.gallery.Length+"   "+photo.title,15,true));
     ModPicture(list,selection,photo.url,photo.title,420);Put(list,ModText(photo.description,Muted));
    }else ModHistory(list,selection,display);
-   if(Motion)Reveal(list,0,7,0,160);
+   if(Motion)Reveal(list,0,7,0,SlateTokens.Selection);
   };
-  display();
-  if(!managed)return;
+  if(!managed){display();return;}
   try{
    ModProjectInfo project;
    if(!modCache.TryGetValue(mod.id,out project)){
-    project=(await Work("modproject",mod.id,mod.icon==""?"":"cached")).project;
-    if(modCache.Count>=20)modCache.Clear();modCache[mod.id]=project;
+    display();
+    side.Children.Clear();Put(side,Ghost(Placeholder.Sidebar,270));
+    if(mod.icon=="")mark.Child=Ghost(Placeholder.Image);
+    project=await ProjectInfoAsync(mod);
    }
    if(chosenMod!=selection||shell.Parent!=launchBody)return;
-   selection.project=project;title.Text=project.title;description.Text=project.description;
+   selection.project=project;ProjectBackdrop(selection,projectArt);title.Text=project.title;description.Text=project.description;
    mod.downloads=project.downloads;if(mod.icon==""){mod.icon=project.icon;icon();}
    metrics();ModSidebar(side,selection);display();
   }catch(Exception ex){
    if(chosenMod!=selection||shell.Parent!=launchBody)return;
-   failure=ex.Message;Space(Put(side,ModText("Modrinth details unavailable.",Muted)),8);display();
+   failure=ex.Message;side.Children.Clear();icon();Space(Put(side,ModText("Modrinth details unavailable.",Muted)),8);display();
   }
  }
 }
-

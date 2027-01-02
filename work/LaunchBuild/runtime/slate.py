@@ -15,23 +15,48 @@ def require(value, reason):
     if not value: raise Problem(reason)
 def emit(**values):
     print(json.dumps(values,ensure_ascii=True),flush=True)
+class SearchLimit(Problem):
+    def __init__(self,response,provider):
+        delay=response.headers.get('Retry-After') or response.headers.get('X-Ratelimit-Reset')
+        try:seconds=int(delay)
+        except (ValueError,TypeError):
+            try:
+                from email.utils import parsedate_to_datetime
+                seconds=int(parsedate_to_datetime(delay).timestamp()-time.time())+1
+            except (TypeError,ValueError,OverflowError,AttributeError):seconds=60
+        self.seconds=max(1,min(86400,seconds))
+        super().__init__(provider+' rate limit reached.')
+
 def api(path,**params):
     r=requests.get(API+path,params=params,headers=UA,timeout=22)
+    if r.status_code==429 and path=='/search':raise SearchLimit(r,'Modrinth')
     if r.status_code==429: raise Problem('Modrinth rate limit reached. Try again shortly.')
     r.raise_for_status()
     return r.json()
 def valid_id(key):
     require(isinstance(key,str) and re.fullmatch('[A-Za-z0-9_-]{1,80}',key),'Invalid project ID.')
     return key
-def cdn(url,limit):
+def transfer_status(q,text,done=0,total=0,commit=False):
+    # Stop before writing final files if the launcher canceled or disconnected.
+    if not q.get("interactiveTransfer"):
+        emit(progress=text)
+        return
+    emit(progress=text,completed=done,totalBytes=total,checkpoint=True,commit=commit)
+    require(sys.stdin.buffer.readline().strip()==b"yes","Action canceled.")
+
+def cdn(url,limit,progress=None):
     u=urlparse(url)
     require(u.scheme=='https' and u.hostname in ('cdn.modrinth.com','cdn-raw.modrinth.com'),'Unexpected file host.')
     with requests.get(url,headers=UA,stream=True,allow_redirects=False,timeout=40) as r:
         require(r.status_code==200,'Download failed. Retry later.')
         data=bytearray()
+        last=0
         for chunk in r.iter_content(65536):
             data.extend(chunk)
             require(len(data)<=limit,'Download exceeds the size limit.')
+            if progress and time.monotonic()-last>=.10:
+                progress(len(data))
+                last=time.monotonic()
         return data
 CONTENT=('mod','resourcepack','shader','datapack','modpack')
 CF_SLUGS=('mc-mods','texture-packs','shaders','data-packs','modpacks')
@@ -41,12 +66,17 @@ def curse_search(q,kind):
     def get(path,**params):
         r=requests.get('https://api.curseforge.com/v1/'+path,params=params,headers={**UA,'x-api-key':key},
                        timeout=18,allow_redirects=False)
+        if r.status_code==429:raise SearchLimit(r,'CurseForge')
         require(r.status_code not in (401,403),'CurseForge rejected the API key. Check CURSEFORGE_API_KEY.')
         require(r.status_code==200,'CurseForge search failed (HTTP '+str(r.status_code)+').')
         return r.json()
     slug=CF_SLUGS[CONTENT.index(kind)]
-    classes=get('categories',gameId=432,classesOnly='true')['data']
-    cid=next((c['id'] for c in classes if c['slug']==slug),None)
+    class_ids=q.get('classIds') or {}
+    fresh=slug not in class_ids
+    if fresh:
+        classes=get('categories',gameId=432,classesOnly='true')['data']
+        class_ids={c['slug']:c['id'] for c in classes if c['slug'] in CF_SLUGS}
+    cid=class_ids.get(slug)
     require(cid,'This section is unavailable from the CurseForge API.')
     params=dict(gameId=432,classId=cid,gameVersion=q['version'],searchFilter=q.get('query','')[:100],
                 sortField={'downloads':6,'updated':3,'newest':11}.get(q.get('sort'),1),sortOrder='desc',
@@ -68,7 +98,7 @@ def curse_search(q,kind):
                     downloads=int(h['downloadCount']),author=', '.join(a['name'] for a in h['authors']),
                     link='https://www.curseforge.com/minecraft/'+slug+'/'+valid_id(h['slug']))
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        return dict(items=list(pool.map(item,response['data'])),total=min(9996,response['pagination']['totalCount']))
+        return dict(classIds=class_ids if fresh else None,items=list(pool.map(item,response['data'])),total=min(9996,response['pagination']['totalCount']))
 
 def content_versions(q,project):
     params={'game_versions':json.dumps([q['version']])}
@@ -94,12 +124,13 @@ def pack_download(q,folder):
     digest=f['hashes']['sha512']
     if q['action']=='packplan':return dict(title=f['filename'],digest=digest)
     require(digest==q['digest'],'This release changed. Review it again.')
-    data=cdn(f['url'],f['size'])
+    data=cdn(f['url'],f['size'],lambda n:transfer_status(q,'Downloading…',n,f['size']))
     require(len(data)==f['size'] and hashlib.sha512(data).hexdigest()==digest,'Archive checksum mismatch.')
     require(zipfile.is_zipfile(io.BytesIO(data)),'Invalid archive.')
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         names=z.namelist()
         require(any(x.startswith('shaders/') for x in names) if kind=='shader' else ('modrinth.index.json' if kind=='modpack' else 'pack.mcmeta') in names,'Unexpected pack layout. Check the project instructions.')
+    transfer_status(q,'Saving archive…',commit=True)
     root.mkdir(parents=True,exist_ok=True)
     path=root/('slate-'+project+suffix)
     with tempfile.NamedTemporaryFile(dir=root,delete=False) as tmp:
@@ -203,7 +234,7 @@ def mod_detail(q):
         gallery=[dict(url=g['url'],title=g.get('title') or '',description=g.get('description') or '') for g in gallery]))
 
 
-def resolve(project,version):
+def resolve(project,version,projects=None):
     chosen={}
     def visit(pid,vid=None):
         if vid:
@@ -221,30 +252,39 @@ def resolve(project,version):
         require(len(chosen)<36 and release['project_id']==pid and version in release['game_versions'] and 'fabric' in release['loaders'],'Unsupported dependency. Check Fabric and game versions.')
         file=next((x for x in release['files'] if x['primary']),release['files'][0])
         require(file['filename'].lower().endswith('.jar'),'Unexpected mod file type.')
-        chosen[pid]=dict(id=pid,title=file['filename'],vid=valid_id(release['id']),url=file['url'],sha=file['hashes']['sha512'])
+        chosen[pid]=dict(id=pid,title=file['filename'],number=release.get('version_number',''),vid=valid_id(release['id']),size=file.get('size',0),url=file['url'],sha=file['hashes']['sha512'])
         for dep in release['dependencies']:
             if dep['dependency_type']=='required':visit(dep.get('project_id'),dep.get('version_id'))
-    visit(project)
+    if projects is not None:
+        require(isinstance(projects,list) and 1<=len(projects)<=12 and projects[0]==project,'Invalid selection.')
+    for selected in projects or [project]:
+        visit(selected)
     return list(chosen.values())
 def plan(q,folder):
-    items=resolve(q['id'],q['version'])
+    items=resolve(q['id'],q['version'],q.get('projects'))
     digest=hashlib.sha256(json.dumps(items,sort_keys=True).encode()).hexdigest()
     if q['action']=='install':
         require(q['digest']==digest,'Files changed on Modrinth. Review the install again.')
         mods=folder/'mods'
         mods.mkdir(exist_ok=True,parents=True)
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
-            for x in items:
-                emit(progress='Downloading '+x['title'])
-                blob=cdn(x['url'],256*1024*1024)
+            total=sum(x['size'] for x in items) if all(isinstance(x['size'],int) and 0<x['size']<=256*1024*1024 for x in items) else 0
+            done=0
+            for i,x in enumerate(items,1):
+                label=f"Installing…  {i} of {len(items)}"
+                transfer_status(q,label,done,total)
+                blob=cdn(x['url'],256*1024*1024,lambda n:transfer_status(q,label,done+n,total))
+                if total:require(len(blob)==x['size'],'File size changed. Review the install again.')
+                done+=len(blob)
                 require(hashlib.sha512(blob).hexdigest()==x['sha'],'Mod file did not match its Modrinth checksum.')
                 (Path(tmp)/x['id']).write_bytes(blob)
+            transfer_status(q,'Installing…',commit=True)
             for x in reversed(items):
                 dest=mods/('slate-'+x['id']+'.jar')
                 if dest.with_suffix('.jar.disabled').exists():dest=dest.with_suffix('.jar.disabled')
                 os.replace(Path(tmp)/x['id'],dest)
                 (mods/('slate-'+x['id']+'.txt')).write_text(x['title'],encoding='utf-8')
-    return dict(digest=digest,items=[dict(title=x['title'],id=x['id']) for x in items])
+    return dict(digest=digest,items=[dict(title=x['title'],id=x['id'],number=x['number']) for x in items])
 
 # The Windows user profile protects the refresh tokens at rest.
 def vault(data,encrypt):
@@ -592,6 +632,10 @@ def launch(q,root,instance):
         executablePath=java,gameDirectory=str(instance),enableLoggingConfig=True,
         jvmArguments=['-Xmx'+str(max(1024,min(32768,int(q['ram']))))+'M','-Dlog4j2.formatMsgNoLookups=true'])
     cmd=game_command(version,game,opts,q["client"],account["xuid"])
+    if q['action']=='launch' and q.get('fabric') and q.get('clientHud') and q['version']=='1.21.6':
+        client_jar=HERE/'slate-client-1.21.6.jar'
+        require(client_jar.is_file(),'Slate Client is missing. Repair the launcher or disable Slate Client in Game settings.')
+        cmd.insert(1,'-Dfabric.addMods='+str(client_jar))
     if q['action']=='native':
         cmd.insert(1,'-Dslate.session='+q['id'])
         cmd+=['--disableMultiplayer','--width','960','--height','540']
@@ -688,6 +732,7 @@ def run(q):
     raise Problem('Unknown action.')
 if __name__=='__main__':
     try:emit(**run(json.loads(sys.stdin.buffer.readline().decode('utf-8-sig'))))
+    except SearchLimit as e:emit(error=str(e),retrySeconds=e.seconds)
     except Problem as e:emit(error=str(e))
     except mc.exceptions.AzureAppNotPermitted:emit(error='Microsoft app not approved for Minecraft access.')
     except mc.exceptions.AccountNotOwnMinecraft:emit(error='This account needs Minecraft Java Edition access.')

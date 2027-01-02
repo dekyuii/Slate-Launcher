@@ -78,9 +78,27 @@ partial class Slate{
   var bmp=new RenderTargetBitmap((int)el.ActualWidth,(int)el.ActualHeight,96,96,PixelFormats.Pbgra32);bmp.Render(el);
   var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bmp));using(var stream=File.Create(file+".png"))png.Save(stream);
  }
+ async Task VerifyNotifications(){
+  bool before=state.Animate;
+  try{
+   state.Animate=false;
+   int count=noticeList.Children.Count;
+   var item=Announce("Resource pack","Checking files…",NoticeState.Working);
+   var tile=noticeList.Children[0];
+   item.Progress("Importing textures",4,12);
+   item.Set("Imported",NoticeState.Success);
+   Must(noticeList.Children.Count==count+1&&noticeList.Children[0]==tile,"Progress stays in one notification");
+   var error=Announce("Editor","Test failure",NoticeState.Error);
+   await Task.Delay(60);
+   Must(noticeList.Children.Count==count+2&&noticeHost.TranslatePoint(new Point(),mainViews).Y>=64,"Notices stack below the header");
+   error.Dismiss();item.Dismiss();
+   Must(noticeList.Children.Count==count,"Reduced motion dismisses immediately");
+  }finally{state.Animate=before;}
+ }
  async void TestLaunch(){
   File.WriteAllText("checks.txt","");
   VerifySpring();
+  await VerifyNotifications();
   Must(releases.Keys.All(v=>Cover(UpdateKey(v))!=null)&&Cover("fabric")!=null,"All release families and Fabric have local artwork");
   Must(UpdateKey("1.21.10")=="1.21.9"&&UpdateKey("1.21.1")=="1.21"&&UpdateKey("1.7.10")=="1.7","Game drop boundaries");
   var backdrop=(Border)((DockPanel)launchBody.Children[0]).Children[0];
@@ -109,9 +127,9 @@ partial class Slate{
   Must(releases.Keys.All(v=>SunsetRelease(v)||File.Exists(Path.Combine(RuntimeDir,"backdrops",UpdateKey(v)+".jpg"))||Cover(UpdateKey(v))!=null),"Every version has a backdrop");
   query.Text="tiny takeover";Must(choices.Children.Count==3,"Find named game drop");
   galleryTest.IsOpen=false;galleryTest=null;
-  var background=(ImageBrush)backdrop.Background;
+  var background=(ImageBrush)((Border)homeArt.Children[homeArt.Children.Count-1]).Background;
   Must(background.Stretch==Stretch.UniformToFill&&background.ImageSource.Width>1000,"Backdrop preserves artwork proportions");
-  var action=(Button)((StackPanel)((Grid)backdrop.Child).Children[2]).Children[2];
+  var action=(Button)((StackPanel)((StackPanel)((Grid)backdrop.Child).Children[2]).Children[2]).Children[0];
   if(Motion){
    // Keep the physical pointer from re-entering during the synthetic hover test.
    backdrop.IsHitTestVisible=false;await Task.Delay(80);
@@ -119,12 +137,12 @@ partial class Slate{
    backdrop.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseMoveEvent});
    action.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseEnterEvent});
    await Task.Delay(350);
-   Must(lens.ScaleX>1&&lens.ScaleX==lens.ScaleY&&((ScaleTransform)action.RenderTransform).ScaleX>1,"Artwork zoom and Play hover animate");
+   Must(lens.ScaleX==1&&lens.ScaleY==1&&action.RenderTransform.Value.IsIdentity,"Artwork and Play remain stationary");
    action.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseLeaveEvent});
    backdrop.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0){RoutedEvent=Mouse.MouseLeaveEvent});
    await Task.Delay(700);
    backdrop.IsHitTestVisible=true;
-   Must(lens.ScaleX<1.005&&((ScaleTransform)action.RenderTransform).ScaleX==1,"Artwork and Play settle after pointer leaves");
+   Must(lens.ScaleX<1.005&&action.RenderTransform.Value.IsIdentity,"Artwork and Play settle after pointer leaves");
   }
   var remove=Btn("","Remove",()=>{},110);
   var content=(StackPanel)remove.Content;
@@ -138,7 +156,7 @@ partial class Slate{
     timer.Stop();
     var prompt=OwnedWindows.OfType<Window>().First(w=>w.Title=="Remove account");
     LaunchShot(prompt,"confirmation");
-    var footer=(StackPanel)((StackPanel)((Border)prompt.Content).Child).Children[3];
+    var footer=(StackPanel)((StackPanel)((Border)prompt.Content).Child).Children[2];
     ((Button)footer.Children[accept?1:0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
    };
    timer.Start();
@@ -147,12 +165,20 @@ partial class Slate{
   File.WriteAllText("frame-checks.txt","Movement "+Motion+" · WPF tier "+(RenderCapability.Tier>>16)+"\n");
   for(int j=0;j<200&&cached.Count==0;j++)await Task.Delay(160);
   LaunchShot(launcher,"launcher");Must(cached.Values.Any(a=>a.items.Length>0),"Live Modrinth response");
-  pagePanels.Float("Workspace");await Task.Delay(60);
-  Must(pagePanels.Floating("Workspace")&&OwnedWindows.Count>0,"Independent workspace window");
-  pagePanels.DockAll();await Task.Delay(120);
-  var homePanels=(DockPanel)launchBody.Children[0];
-  var hero=(Border)homePanels.Children[0];
-  await MeasureSnap((Border)homePanels.Children[1],"Home",()=>hero.Height,66,hero.Height+72);
+  var pageBefore=landing;
+  landing.Scroll(-120,System.Diagnostics.Stopwatch.GetTimestamp());await Task.Delay(340);
+  Must(landing.Position>0&&landing.Position<.5,"Wheel pull leaves a partial landing position");
+  landing.Scroll(-9,System.Diagnostics.Stopwatch.GetTimestamp());double hold=landing.Position;
+  await Task.Delay(300);Must(landing.Position==hold,"Precise input stays at rest");
+  Navigate("Mods");await Task.Delay(400);
+  Must(landing==pageBefore&&landing.Position==1&&launchBody==landing.mods&&navHighlight==modsMark,"Anchored Mods navigation");
+  Navigate("Home");await Task.Delay(400);
+  Must(landing==pageBefore&&landing.Position==0&&launchBody==landing.home&&navHighlight==homeMark,"Anchored Home navigation");
+  Navigate("Mods");await Task.Delay(360);
+  landing.Scroll(-120,System.Diagnostics.Stopwatch.GetTimestamp());await Task.Delay(320);
+  landing.Scroll(-9,System.Diagnostics.Stopwatch.GetTimestamp());
+  Must(landing.Position==1&&landing.Children.Count==2,"Mods ends the landing page for wheel and precise scrolling");
+  Navigate("Home");await Task.Delay(360);
   Must(releases.ContainsKey("1.7.2")&&releases.ContainsKey("1.21.1"),"Minecraft release catalog");
   Versions(null);await Task.Delay(100);
   gallery=(StackPanel)((Border)galleryTest.Child).Child;
@@ -164,7 +190,7 @@ partial class Slate{
   Must(opt.version=="1.8.9"&&!FabricReady&&!opt.fabric,"Apply switches legacy version to Vanilla");
   LaunchShot(launcher,"classic-sunset");
   opt.version="1.21.1";opt.fabric=true;SaveLaunch();
-  opt.linearMods=false;queryMods="sodium";LaunchView("Mods");for(int j=0;j<180&&cached.Count<2;j++)await Task.Delay(160);
+  opt.linearMods=false;queryMods="sodium";LaunchView("Mods");for(int j=0;j<180&&loadingMods.Count>0;j++)await Task.Delay(160);
   LaunchShot(launcher,"mods");Must(cached.Count>=2,"Live search");
   Must(ActionGlyph("Import PNG…")=="png-in"&&ActionGlyph("Export PNG…")=="png-out"&&ActionGlyph("Import ZIP…")=="download","Separate PNG transfer marks");
   Icon("png-in");Icon("png-out");
@@ -175,7 +201,7 @@ partial class Slate{
   Must(opt.linearMods&&queryMods=="sodium","List view preserves search");
   var resultsPanel=(DockPanel)((Border)launchBody.Children[0]).Child;
   var resultsList=(StackPanel)((ScrollViewer)resultsPanel.Children[resultsPanel.Children.Count-1]).Content;
-  var hit=((DockPanel)resultsList.Children[0]).Children.OfType<Button>().First(b=>b.Tag is ModInfo);
+  var hit=((Grid)resultsList.Children[0]).Children.OfType<DockPanel>().Single().Children.OfType<Button>().First(b=>b.Tag is ModInfo);
   ClickTheme(hit);await Task.Delay(380);
   Must(chosenMod!=null&&view=="Mod detail","Mod row opens native details");
   ModBack();await Task.Delay(350);
@@ -186,7 +212,7 @@ partial class Slate{
   for(int i=0;i<80&&chosenMod.pictures.Count==0;i++)await Task.Delay(170);
   await Task.Delay(350);LaunchShot(this,"mod-description");
   var detailShell=(DockPanel)launchBody.Children[0];
-  var detailBody=(DockPanel)((Border)detailShell.Children[2]).Child;
+  var detailBody=(DockPanel)detailShell.Children[2];
   var modSections=(StackPanel)detailBody.Children[0];
   Action<string> showSection=t=>ClickTheme(modSections.Children.OfType<Button>().First(b=>object.Equals(b.ToolTip,t)||System.Windows.Automation.AutomationProperties.GetName(b)==t));
   showSection("Changelog");
@@ -206,10 +232,9 @@ partial class Slate{
   installed=true;LaunchView("Mods");await Task.Delay(360);LaunchShot(this,"installed-mods");
   var installedPanel=(DockPanel)((Border)launchBody.Children[0]).Child;
   var installedList=(StackPanel)((ScrollViewer)installedPanel.Children[installedPanel.Children.Count-1]).Content;
-  var localRow=(DockPanel)installedList.Children[1];
-  var enabledSwitch=localRow.Children.OfType<Button>().First();
-  ClickTheme(enabledSwitch);Must(File.Exists(jar+".disabled"),"Disable installed file");
-  ClickTheme(enabledSwitch);Must(File.Exists(jar),"Enable installed file");
+  var localRow=((Grid)installedList.Children[1]).Children.OfType<DockPanel>().Single();
+  Must(localRow.Children.OfType<Button>().Any(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="Remove mod"),"Installed mod removal action");
+  Must(localRow.Children.OfType<Button>().Any(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="Show in folder"),"Installed mod folder action");
   ClickTheme(localRow.Children.OfType<Button>().First(b=>b.Tag is ModInfo));
   await Task.Delay(500);
   Must(chosenMod.tab=="Preferences"&&chosenMod.localId!=""&&chosenMod.localVersion!="","Preferences inspect installed Fabric metadata");
@@ -245,15 +270,11 @@ partial class Slate{
   opt.ram=5120;SaveLaunch();Must(Runner.Json().Deserialize<LaunchOptions>(File.ReadAllText(PrefFile)).ram==5120,"Launcher settings persisted");
   var shift=new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(launcher),0,Key.RightShift){RoutedEvent=Keyboard.KeyDownEvent};
   WorkspaceKey(launcher,shift);
-  Must(quick==null&&!shift.Handled,"Launcher leaves Right Shift alone");
-  OpenGameMenu();await Task.Delay(470);LaunchShot(quick,"quick-mods");var modList=(StackPanel)((ScrollViewer)((DockPanel)((Border)quickPanel.Children[1]).Child).Children[1]).Content;
-  ClickTheme(((DockPanel)modList.Children[2]).Children.OfType<Button>().First());
-  Must(File.Exists(jar+".disabled"),"Quick menu disables mod");
-  quickTab=1;QuickPage();LaunchShot(quick,"quick-settings");quickTab=2;QuickPage();
-  var points=(StackPanel)((ScrollViewer)((DockPanel)((Border)quickPanel.Children[1]).Child).Children[1]).Content;
-  ClickTheme(((StackPanel)points.Children[1]).Children.OfType<Button>().Last());Must(opt.marks.Count==1&&opt.marks[0].Y==64,"Waypoint creation");
-  LaunchShot(quick,"quick-waypoints");quick.Close();
-  Must(quick==null,"Three-tab Right Shift menu");
+  Must(!shift.Handled,"Launcher leaves Right Shift alone");
+  var setup=new LaunchOptions{version="1.21.6",fabric=true};
+  Must(setup.clientHud&&ClientSupported(setup),"Native HUD available by default on Fabric 1.21.6");
+  setup.fabric=false;Must(!ClientSupported(setup),"Vanilla has no Slate shortcut");
+  setup.fabric=true;setup.version="1.21.8";Must(!ClientSupported(setup),"Other versions have no desktop fallback");
   PlayGame();Must(view=="Accounts"&&!busy,"Guest requires authentication for full game");
   string fixture=Path.Combine(testDir,"fixture-textures.zip");
   if(File.Exists(fixture)){Directory.CreateDirectory(Path.Combine(home,"textures"));File.Copy(fixture,Path.Combine(home,"textures",opt.version+".zip"),true);}
@@ -398,7 +419,7 @@ partial class Slate{
    Must(Window.GetWindow(stage)!=host&&stage.IsVisible,"Detached paint surface");
    host.pagePanels.DockAll();await Task.Delay(330);
    Must(Window.GetWindow(stage)==host&&Math.Abs(canvasCard.ActualWidth-startWidth)<2,"All studio panels redock");
-   Must(!host.progressNotice.IsVisible&&host.launchBody.ActualHeight>0,"No idle bottom bar");
+   Must(host.noticeHost!=null&&host.noticeHost.VerticalAlignment==VerticalAlignment.Top&&host.launchBody.ActualHeight>0,"No idle bottom bar");
    Must(plane.Clip is RectangleGeometry&&alphaBar.Clip is RectangleGeometry,"Rounded color controls");
    Must(saveMark.Child is Image,"Pack save status shows an icon");
    Must(new[]{"Flip horizontally","Flip vertically","Rotate 90°","Clear layer"}.All(n=>ActionGlyph(n)!=null),"Transform menu has icons");

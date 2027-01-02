@@ -150,6 +150,7 @@ partial class Slate {
  }
  void ShowFind(){
   if(expanded)Expand();if(P.File=="")return;
+  if(!findBox.IsVisible)PickerZoom(findBox,.987,SlateTokens.Dropdown);
   findBox.Visibility=Visibility.Visible;
   if(code.SelectionLength>0&&code.SelectionLength<200&&!code.SelectedText.Contains("\n"))findInput.Text=code.SelectedText;
   findInput.Focus();findInput.SelectAll();CountMatches();
@@ -246,6 +247,6 @@ partial class Slate {
   try{
    doc.Replace(0,old.Length,JsonLayout(old,pretty));
 
-  }catch(Exception ex){Notify(ex.Message);}
+  }catch(Exception ex){Announce("Editor",ex.Message,NoticeState.Error);}
  }
 }

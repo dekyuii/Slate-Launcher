@@ -182,12 +182,13 @@ partial class Slate {
    category.Background=Surface(group==""?Clear:"NavPick");
    category.ToolTip=group==""?"Filter by folder":CategoryName(group)+" · Change folder";
    string term=query.Trim().Replace(' ','_');
-   var names=Sources().Where(k=>(group==""||k.StartsWith(group+"/"))&&k.IndexOf(term,StringComparison.OrdinalIgnoreCase)>=0);
-   filtered=(mine?names.OrderBy(k=>k):names.OrderBy(Rank).ThenBy(k=>k,StringComparer.Ordinal)).ToArray();
+   var names=(mine?draft.files.Keys.AsEnumerable():orderedTextures).Where(k=>(group==""||k.StartsWith(group+"/"))&&k.IndexOf(term,StringComparison.OrdinalIgnoreCase)>=0);
+   filtered=!mine&&group==""&&term==""?orderedTextures:mine?names.OrderBy(k=>k).ToArray():names.ToArray();
    libMessage.Children.Clear();
-   if(filtered.Length==0){
+   if(!mine&&entries.Count==0&&loading)Put(libMessage,host.Ghost(Placeholder.Textures,260));
+   else if(filtered.Length==0){
     bool empty=!mine&&entries.Count==0;
-    var info=Put(libMessage,Word(empty?(loading?"Loading "+version+" textures…":libraryError):mine&&draft.files.Count==0?"Paint a texture to add it to your pack.":"No matches. Try another search or folder.",Muted));
+    var info=Put(libMessage,Word(empty?(string.IsNullOrEmpty(libraryError)?"No textures found for "+version+".":libraryError):mine&&draft.files.Count==0?"Paint a texture to add it to your pack.":"No matches. Try another search or folder.",Muted));
     info.TextWrapping=TextWrapping.Wrap;info.TextAlignment=TextAlignment.Center;
     if(empty&&!loading)Space(Put(libMessage,ButtonFor("refresh-cw","Retry",async()=>await Library(),102,32,Raised)),12);
     if(group!="")Space(Put(libMessage,ButtonFor("","Clear filter",()=>Folder(""),102,32,Raised)),8);
